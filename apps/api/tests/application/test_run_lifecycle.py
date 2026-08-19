@@ -359,6 +359,76 @@ async def test_review_warning_does_not_block_approval() -> None:
     assert len(approvals.list_for_run("run-1")) == 1
 
 
+async def test_github_context_failure_is_warning_not_fatal() -> None:
+    """P12: context ngoài là optional — fetch lỗi thì warn, run vẫn chạy tiếp."""
+    from agentic_platform.domain.execution.values import RunContext
+
+    class BoomGitHub:
+        async def fetch_context(self, url: str) -> str:
+            raise RuntimeError("network down")
+
+    run = make_run(context=RunContext(github_context_url="https://github.com/o/r/issues/1"))
+    runs = InMemoryRuns()
+    runs.add(run)
+    bus = FakeBus()
+    pipeline = RunPipeline(
+        runs=runs,
+        approvals=InMemoryApprovals(),
+        acceptance=InMemoryAcceptance(),
+        workspace=FakeWorkspace(SPEC_OK),
+        git=FakeGit(),
+        orchestrator=FakeOrchestrator(),
+        coding_agent=FakeCodingAgent(),
+        test_runner=FakeTestRunner(),
+        events=bus,
+        clock=FakeClock(),
+        github_context=BoomGitHub(),
+    )
+    await pipeline.start("run-1")
+    assert runs.get("run-1").phase is RunPhase.AWAITING_APPROVAL
+    assert EventType.MCP_TOOL_FAILED in bus.types()
+
+
+async def test_browser_verification_failure_triggers_repair() -> None:
+    """P14: unit tests xanh nhưng browser tests đỏ → coi như verify fail."""
+
+    class FailingBrowser:
+        def applicable(self, worktree_path: str) -> bool:
+            return True
+
+        async def run(self, worktree_path: str) -> TestResult:
+            return TestResult(passed=False, exit_code=1, summary="browser: 1 failed")
+
+    run = make_run(budget=ExecutionBudget(max_repair_loops=1))
+    runs = InMemoryRuns()
+    runs.add(run)
+    bus = FakeBus()
+    coding = FakeCodingAgent()
+    pipeline = RunPipeline(
+        runs=runs,
+        approvals=InMemoryApprovals(),
+        acceptance=InMemoryAcceptance(),
+        workspace=FakeWorkspace(SPEC_OK),
+        git=FakeGit(),
+        orchestrator=FakeOrchestrator(),
+        coding_agent=coding,
+        test_runner=FakeTestRunner(),
+        events=bus,
+        clock=FakeClock(),
+        browser_verifier=FailingBrowser(),
+    )
+    await pipeline.start("run-1")
+    saved = runs.get("run-1")
+    assert saved.status is RunStatus.BLOCKED
+    assert coding.sessions == 2  # 1 + 1 repair
+    browser_events = [
+        e
+        for e in bus.events
+        if e.type == EventType.TEST_FAILED and e.payload.get("kind") == "browser"
+    ]
+    assert browser_events, "phải có test.failed kind=browser"
+
+
 async def test_auto_commit_when_approval_not_required() -> None:
     from agentic_platform.domain.execution.values import RunOptions
 

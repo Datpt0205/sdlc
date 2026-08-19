@@ -17,6 +17,9 @@ const LABELS: Record<string, string> = {
   "plan.created": "Lập implementation plan",
   "plan.updated": "Cập nhật plan",
   "artifact.created": "Tạo artifact",
+  "mcp.tool_started": "Đọc external context",
+  "mcp.tool_completed": "External context sẵn sàng",
+  "mcp.tool_failed": "External context lỗi (bỏ qua)",
   "filesystem.changed": "File thay đổi",
   "coding.session_started": "Coding session bắt đầu",
   "coding.message": "Coding agent nói",
@@ -77,6 +80,10 @@ function summarize(ev: RunEvent): string {
       return `${String(p.action ?? "")} — ${String(p.files ?? "?")} files, +${String(p.additions ?? 0)}/-${String(p.deletions ?? 0)}`;
     case "run.blocked":
       return String(p.reason ?? "");
+    case "mcp.tool_started":
+    case "mcp.tool_completed":
+    case "mcp.tool_failed":
+      return `${String(p.server ?? "")} ${String(p.error ?? p.artifact ?? p.url ?? "")}`;
     case "run.failed":
       return `${String(p.error_code ?? "")}: ${String(p.message ?? "")}`;
     case "coding.usage":

@@ -117,6 +117,29 @@ class OrchestratorPort(Protocol):
     ) -> str: ...
 
 
+class GitHubContextPort(Protocol):
+    """Đọc remote context (issue/PR) — external write vẫn qua approval (ADR-008/009)."""
+
+    async def fetch_context(self, url: str) -> str:
+        """Trả markdown tóm tắt issue/PR để đưa vào coding context."""
+        ...
+
+
+class FigmaContextPort(Protocol):
+    """Figma context agent (conditional) — chỉ đọc design context (PLAN §7.1)."""
+
+    async def fetch_context(self, figma_url: str) -> dict:
+        """Trả normalized design context (component/frame/token) dạng dict."""
+        ...
+
+
+class BrowserVerifierPort(Protocol):
+    """Browser verification (P14) — ưu tiên Playwright test/CLI trước MCP."""
+
+    def applicable(self, worktree_path: str) -> bool: ...
+    async def run(self, worktree_path: str) -> TestResult: ...
+
+
 class ReviewerPort(Protocol):
     """Reviewer read-only trên diff/worktree, trả structured findings (ADR-012).
 

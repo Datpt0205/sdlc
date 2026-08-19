@@ -136,9 +136,19 @@ Copy `.env.example` → `apps/api/.env` và chỉnh:
   + repair-on-review-block bounded + Review findings panel trên cockpit.
   LLM reviewer subagents cắm vào cùng port sau.
 - 🟡 Phase 4 — Hooks: PreToolUse dangerous-command guard đã có
-  (`.claude/hooks/pre_tool_guard.py`); telemetry hooks còn lại chưa.
-- ⬜ Phase 5 — GitHub / Figma MCP, Playwright verification
-- ⬜ Phase 6 — OTel + Phoenix
+  (`.claude/hooks/pre_tool_guard.py`); tool telemetry đã có qua stream-json.
+- ✅ Phase 5 (P12–P14) — External context + browser verification:
+  - GitHub issue/PR context (`github_context_url`) → artifact + đưa vào coding
+    prompt; repo private cần `GITHUB_TOKEN`. Lỗi fetch = warning, không giết run.
+  - Figma context agent (`figma_url` + `FIGMA_TOKEN`) → normalized
+    `inputs/figma-context.json` (context quarantine).
+  - Playwright browser verification: tự chạy `npx playwright test` khi worktree
+    có Playwright setup; browser đỏ = verify fail → repair loop.
+  - `.mcp.json` whitelist GitHub/Figma MCP cho Claude Code coding sessions.
+- ✅ Phase 6 (P15) — OTel → Phoenix (developer observability, ADR-007):
+  `OTEL_ENABLED=true` + `uv sync --extra observability` +
+  `uvx arize-phoenix serve`; mỗi RunEvent thành span (`agentic.run_id`).
+  Phoenix tắt thì platform vẫn chạy.
 
 Chạy coding executor thật: cài Claude Code (`npm i -g @anthropic-ai/claude-code`),
 đăng nhập bằng lệnh `claude`, rồi đặt `CODING_AGENT=claude_cli` trong `apps/api/.env`.

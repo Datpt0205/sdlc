@@ -15,6 +15,7 @@ const KNOWN_TYPES = [
   "subagent.started", "subagent.completed",
   "tool.started", "tool.completed", "tool.failed",
   "artifact.created", "filesystem.changed",
+  "mcp.connected", "mcp.tool_started", "mcp.tool_completed", "mcp.tool_failed",
   "coding.session_started", "coding.message", "coding.tool_started",
   "coding.tool_completed", "coding.subagent_started", "coding.subagent_completed",
   "coding.retry", "coding.usage", "coding.session_completed",

@@ -37,9 +37,12 @@ from agentic_platform.application.events import (
 from agentic_platform.application.ports import (
     AcceptanceRepository,
     ApprovalRepository,
+    BrowserVerifierPort,
     ClockPort,
     CodingAgentPort,
     EventPublisherPort,
+    FigmaContextPort,
+    GitHubContextPort,
     GitPort,
     OrchestratorPort,
     ReviewerPort,
@@ -91,6 +94,9 @@ class RunPipeline:
         events: EventPublisherPort,
         clock: ClockPort,
         reviewers: Sequence[ReviewerPort] = (),
+        github_context: GitHubContextPort | None = None,
+        figma_context: FigmaContextPort | None = None,
+        browser_verifier: BrowserVerifierPort | None = None,
     ) -> None:
         self._runs = runs
         self._approvals = approvals
@@ -103,6 +109,9 @@ class RunPipeline:
         self._events = events
         self._clock = clock
         self._reviewers = list(reviewers)
+        self._github_context = github_context
+        self._figma_context = figma_context
+        self._browser_verifier = browser_verifier
 
     # ── public entrypoints ───────────────────────────────────────────
 
@@ -203,9 +212,9 @@ class RunPipeline:
         if spec_doc is None:
             return  # BLOCKED
         await self._set_phase(run, RunPhase.INPUT_READY)
-        plan = await self._gather_and_plan(run, spec_doc.markdown)
+        plan, spec_with_context = await self._gather_and_plan(run, spec_doc.markdown)
         await self._ensure_worktree(run)
-        if await self._code_verify_review_loop(run, spec_doc.markdown, plan, None):
+        if await self._code_verify_review_loop(run, spec_with_context, plan, None):
             await self._request_approval_or_commit(run)
 
     async def _validate_input(
@@ -240,9 +249,15 @@ class RunPipeline:
         )
         return spec_doc
 
-    async def _gather_and_plan(self, run: ExecutionRun, spec_markdown: str) -> ExecutionPlan:
+    async def _gather_and_plan(
+        self, run: ExecutionRun, spec_markdown: str
+    ) -> tuple[ExecutionPlan, str]:
+        """→ (plan, spec + external context) — GitHub/Figma context là optional."""
         await self._set_phase(run, RunPhase.CONTEXT_GATHERING)
-        codebase_map = await self._orchestrator.gather_context(run, spec_markdown)
+        spec_with_context = spec_markdown
+        spec_with_context += await self._fetch_github_context(run)
+        spec_with_context += await self._fetch_figma_context(run)
+        codebase_map = await self._orchestrator.gather_context(run, spec_with_context)
         path = self._workspace.write_artifact(run.id, "context/codebase-map.md", codebase_map)
         await self._emit(
             run,
@@ -253,7 +268,7 @@ class RunPipeline:
         )
 
         await self._set_phase(run, RunPhase.PLANNING)
-        plan = await self._orchestrator.build_plan(run, spec_markdown)
+        plan = await self._orchestrator.build_plan(run, spec_with_context)
         await self._emit(
             run,
             EventType.PLAN_CREATED,
@@ -262,7 +277,72 @@ class RunPipeline:
             actor_id="orchestrator",
         )
         await self._set_phase(run, RunPhase.PLAN_READY)
-        return plan
+        return plan, spec_with_context
+
+    async def _fetch_github_context(self, run: ExecutionRun) -> str:
+        """P12: đọc issue/PR context; lỗi → warning, không giết run."""
+        url = run.context.github_context_url
+        if not url or self._github_context is None:
+            return ""
+        await self._emit(
+            run,
+            EventType.MCP_TOOL_STARTED,
+            {"server": "github", "action": "fetch_context", "url": url},
+            source=EventSource.MCP,
+        )
+        try:
+            markdown = await self._github_context.fetch_context(url)
+        except Exception as exc:  # noqa: BLE001 — context optional
+            await self._emit(
+                run,
+                EventType.MCP_TOOL_FAILED,
+                {"server": "github", "error": str(exc)[:500]},
+                source=EventSource.MCP,
+            )
+            return ""
+        path = self._workspace.write_artifact(run.id, "inputs/github-context.md", markdown)
+        await self._emit(
+            run,
+            EventType.MCP_TOOL_COMPLETED,
+            {"server": "github", "artifact": path},
+            source=EventSource.MCP,
+        )
+        await self._emit(run, EventType.ARTIFACT_CREATED, {"kind": "github_context", "path": path})
+        return f"\n\n## External context (GitHub)\n{markdown}"
+
+    async def _fetch_figma_context(self, run: ExecutionRun) -> str:
+        """P13: figma-context-agent — normalize design context, context quarantine."""
+        url = run.context.figma_url
+        if not url or self._figma_context is None:
+            return ""
+        await self._emit(
+            run,
+            EventType.MCP_TOOL_STARTED,
+            {"server": "figma", "action": "fetch_context", "url": url},
+            source=EventSource.MCP,
+        )
+        try:
+            context = await self._figma_context.fetch_context(url)
+        except Exception as exc:  # noqa: BLE001 — tiếp tục nếu spec đủ thông tin
+            await self._emit(
+                run,
+                EventType.MCP_TOOL_FAILED,
+                {"server": "figma", "error": str(exc)[:500]},
+                source=EventSource.MCP,
+            )
+            return ""
+        path = self._workspace.write_artifact(
+            run.id, "inputs/figma-context.json", json.dumps(context, ensure_ascii=False, indent=2)
+        )
+        await self._emit(
+            run,
+            EventType.MCP_TOOL_COMPLETED,
+            {"server": "figma", "artifact": path, "nodes": len(context.get("nodes", []))},
+            source=EventSource.MCP,
+        )
+        await self._emit(run, EventType.ARTIFACT_CREATED, {"kind": "figma_context", "path": path})
+        summary = json.dumps(context, ensure_ascii=False)[:3000]
+        return f"\n\n## Design context (Figma, normalized)\n```json\n{summary}\n```"
 
     async def _ensure_worktree(self, run: ExecutionRun) -> None:
         if not run.options.create_isolated_worktree:
@@ -398,10 +478,33 @@ class RunPipeline:
             },
             source=EventSource.TEST,
         )
-        if result.passed:
-            self._acceptance.update_statuses(
-                run.id, implementation_status="implemented", test_status="tested"
+        if not result.passed:
+            return result
+
+        # P14: browser verification khi worktree có Playwright setup
+        target = run.worktree_path or run.repository.path
+        if self._browser_verifier is not None and self._browser_verifier.applicable(target):
+            await self._emit(
+                run, EventType.TEST_STARTED, {"kind": "browser"}, source=EventSource.TEST
             )
+            browser_result = await self._browser_verifier.run(target)
+            await self._emit(
+                run,
+                EventType.TEST_COMPLETED if browser_result.passed else EventType.TEST_FAILED,
+                {
+                    "kind": "browser",
+                    "passed": browser_result.passed,
+                    "summary": browser_result.summary,
+                    "output_tail": browser_result.output_tail[-2000:],
+                },
+                source=EventSource.TEST,
+            )
+            if not browser_result.passed:
+                return browser_result
+
+        self._acceptance.update_statuses(
+            run.id, implementation_status="implemented", test_status="tested"
+        )
         return result
 
     async def _review(

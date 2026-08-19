@@ -14,8 +14,14 @@ from agentic_platform.adapters.outbound.claude_code.cli_adapter import (
 from agentic_platform.adapters.outbound.eventbus.sqlite_bus import (
     SqliteBackedInProcessEventBus,
 )
+from agentic_platform.adapters.outbound.figma.rest_context import (
+    FigmaRestContextAdapter,
+)
 from agentic_platform.adapters.outbound.filesystem.workspace import LocalRunWorkspace
 from agentic_platform.adapters.outbound.git.local_git import LocalGitAdapter
+from agentic_platform.adapters.outbound.github.rest_context import (
+    GitHubRestContextAdapter,
+)
 from agentic_platform.adapters.outbound.mock_coding.mock_adapter import (
     MockCodingAgentAdapter,
 )
@@ -30,6 +36,9 @@ from agentic_platform.adapters.outbound.persistence.repositories import (
 )
 from agentic_platform.adapters.outbound.reviewers.deterministic import (
     default_reviewers,
+)
+from agentic_platform.adapters.outbound.tests_runner.browser_verifier import (
+    PlaywrightBrowserVerifier,
 )
 from agentic_platform.adapters.outbound.tests_runner.subprocess_runner import (
     SubprocessTestRunner,
@@ -103,7 +112,7 @@ class Container:
         self.event_repo = SqliteEventRepository(self.session_factory)
         self.approvals = SqliteApprovalRepository(self.session_factory)
         self.acceptance = SqliteAcceptanceRepository(self.session_factory)
-        self.event_bus = SqliteBackedInProcessEventBus(self.event_repo)
+        self.event_bus = self._build_event_bus()
         self.workspace = LocalRunWorkspace(str(self.settings.data_path))
         self.git = LocalGitAdapter(str(self.settings.worktree_path))
         self.orchestrator = self._build_orchestrator()
@@ -131,6 +140,13 @@ class Container:
             events=self.event_bus,
             clock=self.clock,
             reviewers=default_reviewers(),
+            github_context=GitHubRestContextAdapter(token=self.settings.github_token),
+            figma_context=FigmaRestContextAdapter(token=self.settings.figma_token),
+            browser_verifier=(
+                PlaywrightBrowserVerifier(self.settings.browser_timeout_seconds)
+                if self.settings.browser_verification
+                else None
+            ),
         )
         self.queries = RunQueries(
             runs=self.runs,
@@ -140,6 +156,19 @@ class Container:
             git=self.git,
         )
         self.tasks = RunTaskManager(self.pipeline)
+
+    def _build_event_bus(self):  # type: ignore[no-untyped-def]
+        """P15: wrap bus bằng OTel decorator nếu bật — tắt thì bus thuần."""
+        bus = SqliteBackedInProcessEventBus(self.event_repo)
+        from agentic_platform.infrastructure.telemetry import (
+            TelemetryEventPublisher,
+            build_tracer,
+        )
+
+        tracer = build_tracer(self.settings)
+        if tracer is None:
+            return bus
+        return TelemetryEventPublisher(bus, tracer)
 
     def _build_orchestrator(self):  # type: ignore[no-untyped-def]
         """P8: Deep Agents orchestrator nếu bật + có key; ngược lại SimplePlanner."""

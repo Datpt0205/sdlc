@@ -66,6 +66,11 @@ class EventType:
     TOOL_COMPLETED = "tool.completed"
     TOOL_FAILED = "tool.failed"
 
+    MCP_CONNECTED = "mcp.connected"
+    MCP_TOOL_STARTED = "mcp.tool_started"
+    MCP_TOOL_COMPLETED = "mcp.tool_completed"
+    MCP_TOOL_FAILED = "mcp.tool_failed"
+
     ARTIFACT_CREATED = "artifact.created"
     FILESYSTEM_CHANGED = "filesystem.changed"
 

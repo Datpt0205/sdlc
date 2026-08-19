@@ -1,0 +1,16 @@
+{
+  "$comment": "MCP whitelist cho Claude Code coding sessions (ADR-009): GitHub + Figma official. Token qua env — KHÔNG hardcode secret ở đây. Playwright dùng CLI/test trước, MCP chỉ khi cần exploratory (PLAN §12.3).",
+  "mcpServers": {
+    "github": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "Authorization": "Bearer ${GITHUB_TOKEN}"
+      }
+    },
+    "figma": {
+      "type": "http",
+      "url": "https://mcp.figma.com/mcp"
+    }
+  }
+}

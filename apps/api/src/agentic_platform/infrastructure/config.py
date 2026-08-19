@@ -26,6 +26,18 @@ class Settings(BaseSettings):
     # OpenAI-compatible gateway (vd: https://portal.example.vn/ai-gateway/v1)
     openai_base_url: str | None = None
     anthropic_api_key: str | None = None
+
+    # P12/P13 — external context (read-only; write luôn qua approval, ADR-008/009)
+    github_token: str | None = None
+    figma_token: str | None = None
+
+    # P14 — browser verification (Playwright test/CLI, không phải MCP)
+    browser_verification: bool = True
+    browser_timeout_seconds: int = 600
+
+    # P15 — developer observability (Phoenix: uvx arize-phoenix serve)
+    otel_enabled: bool = False
+    otel_endpoint: str = "http://localhost:6006/v1/traces"
     data_dir: str = ".local-data"
     worktree_dir: str = ".local-worktrees"
     max_repair_loops: int = 2
