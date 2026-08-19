@@ -52,6 +52,14 @@ class LocalGitAdapter:
         inside = self._git(path, "rev-parse", "--is-inside-work-tree").strip()
         if inside != "true":
             raise GitError(f"Không phải git repository: {path}")
+        # Path phải là ROOT của repo — nếu .git hỏng/thiếu, git sẽ resolve lên
+        # repo CHA (nguy hiểm: agent sẽ thao tác nhầm repo bao ngoài).
+        toplevel = self._git(path, "rev-parse", "--show-toplevel").strip()
+        if Path(toplevel).resolve() != Path(path).resolve():
+            raise GitError(
+                f"{path} không phải root của git repository "
+                f"(git resolve về: {toplevel}) — repo có thể bị hỏng .git"
+            )
         branches = self._git(path, "branch", "--list", base_branch).strip()
         if not branches:
             raise GitError(f"Base branch không tồn tại: {base_branch}")

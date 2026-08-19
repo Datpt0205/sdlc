@@ -121,25 +121,34 @@ async def test_gather_context_falls_back(monkeypatch, tmp_path: Path) -> None:
 
 
 def _settings(tmp_path: Path, **kwargs) -> Settings:
+    # _env_file=None: test không được ăn theo apps/api/.env của developer
     return Settings(
+        _env_file=None,
         data_dir=str(tmp_path / "data"),
         worktree_dir=str(tmp_path / "wt"),
         **kwargs,
     )
 
 
-def test_container_defaults_to_simple_planner(tmp_path: Path) -> None:
+def _isolate_env(monkeypatch) -> None:
+    for var in ("ORCHESTRATOR", "ORCHESTRATOR_MODEL", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_container_defaults_to_simple_planner(tmp_path: Path, monkeypatch) -> None:
+    _isolate_env(monkeypatch)
     container = Container(_settings(tmp_path))
     assert isinstance(container.orchestrator, SimplePlannerOrchestrator)
 
 
 def test_container_falls_back_without_api_key(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    _isolate_env(monkeypatch)
     container = Container(_settings(tmp_path, orchestrator="deep_agents"))
     assert isinstance(container.orchestrator, SimplePlannerOrchestrator)
 
 
 def test_container_builds_deep_agents_with_key(tmp_path: Path, monkeypatch) -> None:
+    _isolate_env(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
     container = Container(_settings(tmp_path, orchestrator="deep_agents"))
     assert isinstance(container.orchestrator, DeepAgentsOrchestratorAdapter)

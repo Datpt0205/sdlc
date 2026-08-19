@@ -49,6 +49,18 @@ def test_validate_rejects_missing_branch(adapter: LocalGitAdapter, repo: Path) -
         adapter.validate_repository(str(repo), "develop")
 
 
+def test_validate_rejects_subdir_resolving_to_parent_repo(
+    adapter: LocalGitAdapter, repo: Path
+) -> None:
+    """Path không phải repo root (vd .git hỏng) → git resolve lên repo cha.
+
+    Phải bị chặn — nếu không agent sẽ tạo worktree/chạy test trên nhầm repo."""
+    sub = repo / "not-a-repo"
+    sub.mkdir()
+    with pytest.raises(GitError, match="root"):
+        adapter.validate_repository(str(sub), "main")
+
+
 def test_worktree_isolates_changes_from_main_tree(adapter: LocalGitAdapter, repo: Path) -> None:
     ws = adapter.create_worktree(str(repo), "main", "abcd1234-x")
     assert ws.branch_name == "agent/abcd1234"

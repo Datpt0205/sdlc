@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     # LangChain init_chat_model format: openai:gpt-4.1 | anthropic:claude-sonnet-4-5 | ...
     orchestrator_model: str = "openai:gpt-4.1"
     openai_api_key: str | None = None
+    # OpenAI-compatible gateway (vd: https://portal.example.vn/ai-gateway/v1)
+    openai_base_url: str | None = None
     anthropic_api_key: str | None = None
     data_dir: str = ".local-data"
     worktree_dir: str = ".local-worktrees"

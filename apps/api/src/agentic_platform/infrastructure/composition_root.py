@@ -149,6 +149,8 @@ class Container:
         # LangChain đọc key từ os.environ — export từ .env nếu có
         if s.openai_api_key:
             os.environ.setdefault("OPENAI_API_KEY", s.openai_api_key)
+        if s.openai_base_url:
+            os.environ.setdefault("OPENAI_BASE_URL", s.openai_base_url)
         if s.anthropic_api_key:
             os.environ.setdefault("ANTHROPIC_API_KEY", s.anthropic_api_key)
         try:

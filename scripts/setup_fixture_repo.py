@@ -6,7 +6,9 @@ In ra đường dẫn repo + spec để dán vào form New Run.
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -17,9 +19,15 @@ TARGET = ROOT / ".local-data" / "demo-repo"
 SPEC = ROOT / "fixtures" / "specs" / "add-health-endpoint.md"
 
 
+def _force_remove(func, path, exc_info):  # noqa: ANN001 — shutil onerror signature
+    """Windows: object trong .git là read-only — gỡ cờ rồi xoá lại."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
 def main() -> int:
     if TARGET.exists():
-        shutil.rmtree(TARGET)
+        shutil.rmtree(TARGET, onerror=_force_remove)
     shutil.copytree(SOURCE, TARGET)
 
     def git(*args: str) -> None:
