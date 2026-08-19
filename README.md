@@ -126,7 +126,11 @@ Copy `.env.example` → `apps/api/.env` và chỉnh:
 
 - ✅ Phase 0 — Foundation (domain, state machine, persistence, contracts, docs)
 - ✅ Phase 1 — Golden vertical slice (worktree, coding adapter, SSE, cockpit, approval, commit)
-- ⬜ Phase 2 — Deep Agents orchestrator (OrchestratorPort đã sẵn; cần ANTHROPIC_API_KEY)
+- ✅ Phase 2 (P8) — Deep Agents orchestrator: `DeepAgentsOrchestratorAdapter`
+  (read-only repo tools, structured plan output, auto-fallback SimplePlanner).
+  Model KHÔNG khoá Anthropic — OpenAI key dùng được:
+  `ORCHESTRATOR=deep_agents`, `ORCHESTRATOR_MODEL=openai:gpt-4.1`,
+  `OPENAI_API_KEY=sk-...` trong `apps/api/.env` + `uv sync --extra orchestrator`.
 - ✅ Phase 3 — Reviewer framework: ReviewerPort + 4 deterministic reviewers
   (change/acceptance-gate/test/code) + structured findings PASS/WARNING/BLOCK
   + repair-on-review-block bounded + Review findings panel trên cockpit.

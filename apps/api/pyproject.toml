@@ -14,6 +14,13 @@ dependencies = [
     "pytest>=8.3",
 ]
 
+[project.optional-dependencies]
+orchestrator = [
+    "deepagents>=0.7.7",
+    "langchain-anthropic>=1.5.6",
+    "langchain-openai>=1.5.2",
+]
+
 [dependency-groups]
 dev = [
     "pytest-asyncio>=0.24",

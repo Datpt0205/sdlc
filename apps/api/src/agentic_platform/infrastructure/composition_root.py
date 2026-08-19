@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 from datetime import UTC, datetime
 
 from agentic_platform.adapters.outbound.claude_code.cli_adapter import (
@@ -105,7 +106,7 @@ class Container:
         self.event_bus = SqliteBackedInProcessEventBus(self.event_repo)
         self.workspace = LocalRunWorkspace(str(self.settings.data_path))
         self.git = LocalGitAdapter(str(self.settings.worktree_path))
-        self.orchestrator = SimplePlannerOrchestrator()
+        self.orchestrator = self._build_orchestrator()
         self.test_runner = SubprocessTestRunner(self.settings.test_timeout_seconds)
         self.coding_agent: CodingAgentPort = self._build_coding_agent()
         self.clock = SystemClock()
@@ -139,6 +140,37 @@ class Container:
             git=self.git,
         )
         self.tasks = RunTaskManager(self.pipeline)
+
+    def _build_orchestrator(self):  # type: ignore[no-untyped-def]
+        """P8: Deep Agents orchestrator nếu bật + có key; ngược lại SimplePlanner."""
+        s = self.settings
+        if s.orchestrator != "deep_agents":
+            return SimplePlannerOrchestrator()
+        # LangChain đọc key từ os.environ — export từ .env nếu có
+        if s.openai_api_key:
+            os.environ.setdefault("OPENAI_API_KEY", s.openai_api_key)
+        if s.anthropic_api_key:
+            os.environ.setdefault("ANTHROPIC_API_KEY", s.anthropic_api_key)
+        try:
+            from agentic_platform.adapters.outbound.orchestrator.deep_agents_adapter import (
+                DeepAgentsOrchestratorAdapter,
+            )
+        except ImportError as exc:
+            logger.warning(
+                "ORCHESTRATOR=deep_agents nhưng thiếu package (%s) — "
+                "chạy: uv sync --extra orchestrator. Fallback SimplePlanner.",
+                exc,
+            )
+            return SimplePlannerOrchestrator()
+        provider = s.orchestrator_model.split(":", 1)[0].lower()
+        if provider == "openai" and not os.environ.get("OPENAI_API_KEY"):
+            logger.warning("Thiếu OPENAI_API_KEY — fallback SimplePlanner.")
+            return SimplePlannerOrchestrator()
+        if provider == "anthropic" and not os.environ.get("ANTHROPIC_API_KEY"):
+            logger.warning("Thiếu ANTHROPIC_API_KEY — fallback SimplePlanner.")
+            return SimplePlannerOrchestrator()
+        logger.info("Deep Agents orchestrator: %s", s.orchestrator_model)
+        return DeepAgentsOrchestratorAdapter(model=s.orchestrator_model)
 
     def _build_coding_agent(self) -> CodingAgentPort:
         if self.settings.coding_agent == "claude_cli":

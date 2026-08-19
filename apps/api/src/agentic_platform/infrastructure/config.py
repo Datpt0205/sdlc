@@ -17,6 +17,13 @@ class Settings(BaseSettings):
 
     coding_agent: str = "mock"  # mock | claude_cli
     claude_bin: str = "claude"
+
+    # Orchestrator (P8): "simple" deterministic | "deep_agents" (cần model API key)
+    orchestrator: str = "simple"
+    # LangChain init_chat_model format: openai:gpt-4.1 | anthropic:claude-sonnet-4-5 | ...
+    orchestrator_model: str = "openai:gpt-4.1"
+    openai_api_key: str | None = None
+    anthropic_api_key: str | None = None
     data_dir: str = ".local-data"
     worktree_dir: str = ".local-worktrees"
     max_repair_loops: int = 2
