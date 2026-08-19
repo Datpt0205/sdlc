@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local/agentic-control-plane/implementation-input.schema.json",
+  "title": "ImplementationInput",
+  "description": "Canonical input contract cho một agentic coding run. Spec là source of truth cho scope và acceptance criteria; run_title không thay thế spec.",
+  "type": "object",
+  "required": ["repository_path", "base_branch", "spec_path"],
+  "additionalProperties": false,
+  "properties": {
+    "repository_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Đường dẫn tuyệt đối tới git repository trên máy local."
+    },
+    "base_branch": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Branch nguồn để tạo worktree (ví dụ: main, develop)."
+    },
+    "spec_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Đường dẫn tới approved spec Markdown. Bắt buộc có ít nhất một Acceptance Criteria (AC-xx)."
+    },
+    "run_title": {
+      "type": ["string", "null"],
+      "description": "Ghi chú/tiêu đề run — KHÔNG thay thế spec."
+    },
+    "figma_url": {
+      "type": ["string", "null"],
+      "description": "Optional Figma design URL cho UI verification."
+    },
+    "github_context_url": {
+      "type": ["string", "null"],
+      "description": "Optional GitHub Issue/PR URL làm context."
+    },
+    "additional_context_paths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "ADR / API contract / tài liệu bổ sung."
+    },
+    "model_profile": {
+      "type": "string",
+      "default": "default",
+      "description": "Profile model cho orchestrator/coding executor."
+    },
+    "execution_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_coding_turns": { "type": "integer", "minimum": 1, "default": 40 },
+        "max_repair_loops": { "type": "integer", "minimum": 0, "default": 2 },
+        "max_runtime_minutes": { "type": "integer", "minimum": 1, "default": 30 }
+      }
+    },
+    "require_commit_approval": { "type": "boolean", "default": true },
+    "allow_github_write": { "type": "boolean", "default": false },
+    "create_isolated_worktree": { "type": "boolean", "default": true },
+    "run_tests": { "type": "boolean", "default": true }
+  }
+}

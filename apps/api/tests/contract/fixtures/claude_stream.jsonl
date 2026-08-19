@@ -1,0 +1,10 @@
+{"type":"system","subtype":"init","session_id":"sess-1","model":"claude-sonnet-5","cwd":"C:/wt/run-1","tools":["Read","Edit","Bash"]}
+{"type":"assistant","message":{"content":[{"type":"text","text":"I'll implement the health endpoint."}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Read","input":{"file_path":"C:/wt/run-1/app.py"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","content":"..."}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_2","name":"Edit","input":{"file_path":"C:/wt/run-1/app.py","old_string":"x","new_string":"y"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_2","content":"ok"}]}}
+{"type":"system","subtype":"api_retry","attempt":2,"message":"overloaded"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_3","name":"Bash","input":{"command":"python -m pytest -q","description":"run tests"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_3","content":"2 passed"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Implemented /health with tests.","num_turns":6,"duration_ms":42000,"total_cost_usd":0.12,"usage":{"input_tokens":1000,"output_tokens":500}}

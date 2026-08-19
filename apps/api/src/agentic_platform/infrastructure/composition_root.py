@@ -1,0 +1,145 @@
+"""Composition root — nơi DUY NHẤT nối domain/application với adapters."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from datetime import UTC, datetime
+
+from agentic_platform.adapters.outbound.claude_code.cli_adapter import (
+    ClaudeCodeCliAdapter,
+)
+from agentic_platform.adapters.outbound.eventbus.sqlite_bus import (
+    SqliteBackedInProcessEventBus,
+)
+from agentic_platform.adapters.outbound.filesystem.workspace import LocalRunWorkspace
+from agentic_platform.adapters.outbound.git.local_git import LocalGitAdapter
+from agentic_platform.adapters.outbound.mock_coding.mock_adapter import (
+    MockCodingAgentAdapter,
+)
+from agentic_platform.adapters.outbound.orchestrator.simple_planner import (
+    SimplePlannerOrchestrator,
+)
+from agentic_platform.adapters.outbound.persistence.repositories import (
+    SqliteAcceptanceRepository,
+    SqliteApprovalRepository,
+    SqliteEventRepository,
+    SqliteRunRepository,
+)
+from agentic_platform.adapters.outbound.tests_runner.subprocess_runner import (
+    SubprocessTestRunner,
+)
+from agentic_platform.application.ports import CodingAgentPort
+from agentic_platform.application.use_cases.create_run import CreateRunUseCase
+from agentic_platform.application.use_cases.pipeline import RunPipeline
+from agentic_platform.application.use_cases.queries import RunQueries
+from agentic_platform.infrastructure.config import Settings
+from agentic_platform.infrastructure.db import create_db
+
+logger = logging.getLogger(__name__)
+
+
+class SystemClock:
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+
+class RunTaskManager:
+    """Asyncio task registry cho pipeline chạy nền."""
+
+    def __init__(self, pipeline: RunPipeline) -> None:
+        self._pipeline = pipeline
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+
+    def _schedule(self, run_id: str, coro) -> None:  # type: ignore[no-untyped-def]
+        existing = self._tasks.get(run_id)
+        if existing and not existing.done():
+            raise RuntimeError(f"Run {run_id} đang có task chạy")
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks[run_id] = task
+        task.add_done_callback(lambda t: self._log_result(run_id, t))
+
+    @staticmethod
+    def _log_result(run_id: str, task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            logger.info("Run %s task cancelled", run_id)
+        elif task.exception():
+            logger.error("Run %s task error: %s", run_id, task.exception())
+
+    def start_pipeline(self, run_id: str) -> None:
+        self._schedule(run_id, self._pipeline.start(run_id))
+
+    def resume_pipeline(self, run_id: str) -> None:
+        self._schedule(run_id, self._pipeline.resume(run_id))
+
+    def start_repair(self, run_id: str, feedback: str | None) -> None:
+        self._schedule(run_id, self._pipeline.continue_after_rejection(run_id, feedback))
+
+    def cancel_pipeline(self, run_id: str) -> None:
+        task = self._tasks.get(run_id)
+        if task and not task.done():
+            task.cancel()
+
+    async def wait(self, run_id: str) -> None:
+        """Dùng trong tests/smoke: chờ pipeline nền xong."""
+        task = self._tasks.get(run_id)
+        if task:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+class Container:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or Settings()
+        self.engine, self.session_factory = create_db(self.settings.database_url)
+
+        # outbound adapters
+        self.runs = SqliteRunRepository(self.session_factory)
+        self.event_repo = SqliteEventRepository(self.session_factory)
+        self.approvals = SqliteApprovalRepository(self.session_factory)
+        self.acceptance = SqliteAcceptanceRepository(self.session_factory)
+        self.event_bus = SqliteBackedInProcessEventBus(self.event_repo)
+        self.workspace = LocalRunWorkspace(str(self.settings.data_path))
+        self.git = LocalGitAdapter(str(self.settings.worktree_path))
+        self.orchestrator = SimplePlannerOrchestrator()
+        self.test_runner = SubprocessTestRunner(self.settings.test_timeout_seconds)
+        self.coding_agent: CodingAgentPort = self._build_coding_agent()
+        self.clock = SystemClock()
+
+        # application
+        self.create_run = CreateRunUseCase(
+            runs=self.runs,
+            git=self.git,
+            workspace=self.workspace,
+            events=self.event_bus,
+            clock=self.clock,
+        )
+        self.pipeline = RunPipeline(
+            runs=self.runs,
+            approvals=self.approvals,
+            acceptance=self.acceptance,
+            workspace=self.workspace,
+            git=self.git,
+            orchestrator=self.orchestrator,
+            coding_agent=self.coding_agent,
+            test_runner=self.test_runner,
+            events=self.event_bus,
+            clock=self.clock,
+        )
+        self.queries = RunQueries(
+            runs=self.runs,
+            events=self.event_repo,
+            approvals=self.approvals,
+            acceptance=self.acceptance,
+            git=self.git,
+        )
+        self.tasks = RunTaskManager(self.pipeline)
+
+    def _build_coding_agent(self) -> CodingAgentPort:
+        if self.settings.coding_agent == "claude_cli":
+            return ClaudeCodeCliAdapter(
+                claude_bin=self.settings.claude_bin,
+                timeout_seconds=self.settings.coding_timeout_seconds,
+            )
+        return MockCodingAgentAdapter()
