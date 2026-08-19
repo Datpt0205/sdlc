@@ -11,6 +11,7 @@ import { PhaseRail } from "@/components/PhaseRail";
 import { Timeline } from "@/components/Timeline";
 import { DiffPanel } from "@/components/DiffPanel";
 import { ApprovalPanel, BlockedPanel } from "@/components/ApprovalPanel";
+import { ReviewPanel } from "@/components/ReviewPanel";
 import type { RunEvent } from "@/lib/types";
 
 const AC_ICON: Record<string, string> = {
@@ -249,6 +250,8 @@ export default function RunCockpit({
               </div>
             ))}
           </div>
+
+          <ReviewPanel events={events} />
 
           {detail.figma_url && (
             <div className="card">

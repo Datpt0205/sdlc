@@ -46,7 +46,22 @@ Kiểm tra một lệnh:
 python scripts/preflight.py
 ```
 
-## Chạy
+## Chạy nhanh nhất — Docker (một lệnh)
+
+```bash
+docker compose up --build     # api :8000 + cockpit :3000
+./scripts/docker-demo.ps1     # tạo demo repo bên trong container
+# mở http://localhost:3000 → New Run, dùng đường dẫn CONTAINER mà script in ra
+```
+
+Lưu ý Docker mode:
+
+- Repo muốn cho agent làm việc phải đặt trong `./workspace/` (mount vào
+  `/workspace`); trong form New Run dùng đường dẫn container (`/workspace/...`).
+- Trong container chỉ chạy được `CODING_AGENT=mock` — Claude Code CLI cần
+  đăng nhập trên host. Muốn dùng Claude Code thật → chạy native bên dưới.
+
+## Chạy native (cần cho Claude Code thật)
 
 Backend:
 
@@ -111,8 +126,15 @@ Copy `.env.example` → `apps/api/.env` và chỉnh:
 
 - ✅ Phase 0 — Foundation (domain, state machine, persistence, contracts, docs)
 - ✅ Phase 1 — Golden vertical slice (worktree, coding adapter, SSE, cockpit, approval, commit)
-- ⬜ Phase 2 — Deep Agents orchestrator (OrchestratorPort đã sẵn, adapter chưa)
-- ⬜ Phase 3 — Reviewer subagents + acceptance traceability nâng cao
-- ⬜ Phase 4 — Claude skills/hooks hardening (skeleton đã có trong `.claude/`)
+- ⬜ Phase 2 — Deep Agents orchestrator (OrchestratorPort đã sẵn; cần ANTHROPIC_API_KEY)
+- ✅ Phase 3 — Reviewer framework: ReviewerPort + 4 deterministic reviewers
+  (change/acceptance-gate/test/code) + structured findings PASS/WARNING/BLOCK
+  + repair-on-review-block bounded + Review findings panel trên cockpit.
+  LLM reviewer subagents cắm vào cùng port sau.
+- 🟡 Phase 4 — Hooks: PreToolUse dangerous-command guard đã có
+  (`.claude/hooks/pre_tool_guard.py`); telemetry hooks còn lại chưa.
 - ⬜ Phase 5 — GitHub / Figma MCP, Playwright verification
 - ⬜ Phase 6 — OTel + Phoenix
+
+Chạy coding executor thật: cài Claude Code (`npm i -g @anthropic-ai/claude-code`),
+đăng nhập bằng lệnh `claude`, rồi đặt `CODING_AGENT=claude_cli` trong `apps/api/.env`.

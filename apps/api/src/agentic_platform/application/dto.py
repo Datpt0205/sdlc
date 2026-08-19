@@ -57,6 +57,38 @@ class CodingAgentEvent:
 
 
 @dataclass(frozen=True)
+class ReviewFinding:
+    """Structured finding contract (PLAN.md §7.2) — chung cho mọi reviewer."""
+
+    severity: str  # low | medium | high | critical
+    title: str
+    evidence: tuple[str, ...] = ()
+    recommended_action: str = ""
+
+
+@dataclass(frozen=True)
+class ReviewResult:
+    reviewer: str
+    status: str  # pass | warning | block
+    summary: str = ""
+    findings: tuple[ReviewFinding, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReviewRequest:
+    """Context cho một reviewer — read-only với source (ADR-012)."""
+
+    run_id: str
+    worktree_path: str
+    spec_markdown: str
+    diff_text: str
+    changed_paths: tuple[str, ...]
+    acceptance_refs: tuple[str, ...]
+    plan_items: tuple[dict, ...]
+    tests_passed: bool
+
+
+@dataclass(frozen=True)
 class DiffView:
     files: tuple[dict, ...]
     additions: int

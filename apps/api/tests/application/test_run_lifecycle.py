@@ -204,10 +204,31 @@ def make_run(**kwargs) -> ExecutionRun:
     return ExecutionRun(**defaults)
 
 
+class FakeBlockReviewer:
+    """Reviewer luôn BLOCK — mô phỏng finding nghiêm trọng."""
+
+    name = "fake-blocker"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def review(self, request):
+        from agentic_platform.application.dto import ReviewFinding, ReviewResult
+
+        self.calls += 1
+        return ReviewResult(
+            reviewer=self.name,
+            status="block",
+            summary="always block",
+            findings=(ReviewFinding(severity="critical", title="fake finding"),),
+        )
+
+
 def make_pipeline(
     spec: str = SPEC_OK,
     test_results: list[bool] | None = None,
     run: ExecutionRun | None = None,
+    reviewers: list | None = None,
 ):
     runs = InMemoryRuns()
     approvals = InMemoryApprovals()
@@ -228,6 +249,7 @@ def make_pipeline(
         test_runner=test_runner,
         events=bus,
         clock=FakeClock(),
+        reviewers=reviewers or [],
     )
     return pipeline, runs, approvals, bus, git, coding, test_runner
 
@@ -304,6 +326,37 @@ async def test_reject_then_repair_produces_new_approval() -> None:
     assert coding.sessions == 2
     assert len(approvals.list_for_run("run-1")) == 2
     assert EventType.APPROVAL_REJECTED in bus.types()
+
+
+async def test_review_block_triggers_bounded_repair_then_blocked() -> None:
+    """Phase 3: BLOCK finding → repair task → hết budget → BLOCKED (không loop vô hạn)."""
+    run = make_run(budget=ExecutionBudget(max_repair_loops=2))
+    blocker = FakeBlockReviewer()
+    pipeline, runs, approvals, bus, _, coding, _ = make_pipeline(run=run, reviewers=[blocker])
+    await pipeline.start("run-1")
+    saved = runs.get("run-1")
+    assert saved.status is RunStatus.BLOCKED
+    assert saved.blocked_reason == "review_block_repair_budget_exhausted"
+    assert coding.sessions == 3  # 1 lần đầu + 2 repair
+    assert blocker.calls == 3
+    assert not approvals.list_for_run("run-1"), "BLOCK thì không được xin approval"
+    assert EventType.REVIEW_COMPLETED in bus.types()
+
+
+async def test_review_warning_does_not_block_approval() -> None:
+    class WarnReviewer:
+        name = "warner"
+
+        async def review(self, request):
+            from agentic_platform.application.dto import ReviewResult
+
+            return ReviewResult(reviewer=self.name, status="warning", summary="minor")
+
+    pipeline, runs, approvals, _, _, coding, _ = make_pipeline(reviewers=[WarnReviewer()])
+    await pipeline.start("run-1")
+    assert runs.get("run-1").phase is RunPhase.AWAITING_APPROVAL
+    assert coding.sessions == 1
+    assert len(approvals.list_for_run("run-1")) == 1
 
 
 async def test_auto_commit_when_approval_not_required() -> None:

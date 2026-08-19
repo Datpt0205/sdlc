@@ -1,16 +1,27 @@
 """RunPipeline — application service điều phối toàn bộ lifecycle một run.
 
 Main sequence (PLAN.md §25): preflight → validate input → context → plan →
-worktree → coding → verify (bounded repair loop) → review → approval gate →
+worktree → [coding → verify → review]-loop với bounded repair → approval gate →
 commit → completed. Mọi bước emit RunEvent (persist-first) để cockpit
 reconstruct realtime; resume dựa trên persisted state, không dựa LLM memory.
+
+Phase 3: review = danh sách ReviewerPort (deterministic trước, LLM sau) trả
+structured finding contract; BLOCK finding → repair task, không loop vô hạn.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import logging
+from collections.abc import Sequence
 
-from agentic_platform.application.dto import CodingExecutionRequest, TestResult
+from agentic_platform.application.dto import (
+    CodingExecutionRequest,
+    ReviewRequest,
+    ReviewResult,
+    TestResult,
+)
 from agentic_platform.application.errors import (
     ApplicationError,
     ConflictError,
@@ -31,11 +42,12 @@ from agentic_platform.application.ports import (
     EventPublisherPort,
     GitPort,
     OrchestratorPort,
+    ReviewerPort,
     RunRepository,
     TestRunnerPort,
     WorkspacePort,
 )
-from agentic_platform.application.spec.parser import parse_spec
+from agentic_platform.application.spec.parser import SpecDocument, parse_spec
 from agentic_platform.domain.approval.approval import (
     ApprovalAction,
     ApprovalRequest,
@@ -78,6 +90,7 @@ class RunPipeline:
         test_runner: TestRunnerPort,
         events: EventPublisherPort,
         clock: ClockPort,
+        reviewers: Sequence[ReviewerPort] = (),
     ) -> None:
         self._runs = runs
         self._approvals = approvals
@@ -89,6 +102,7 @@ class RunPipeline:
         self._test_runner = test_runner
         self._events = events
         self._clock = clock
+        self._reviewers = list(reviewers)
 
     # ── public entrypoints ───────────────────────────────────────────
 
@@ -99,15 +113,7 @@ class RunPipeline:
             await self._emit(run, EventType.RUN_STARTED, {})
             await self._set_phase(run, RunPhase.PREFLIGHT)
             self._git.validate_repository(run.repository.path, run.repository.base_branch)
-
-            spec_doc = await self._validate_input(run)
-            if spec_doc is None:
-                return  # BLOCKED
-
-            await self._set_phase(run, RunPhase.INPUT_READY)
-            plan = await self._gather_and_plan(run, spec_doc.markdown)
-            await self._ensure_worktree(run)
-            await self._coding_loop(run, spec_doc.markdown, plan)
+            await self._run_from_input_validation(run)
         except ExecutionDomainError as exc:
             await self._fail(run, "INTERNAL", str(exc))
         except GitError as exc:
@@ -124,13 +130,7 @@ class RunPipeline:
         if run.phase is not RunPhase.BLOCKED:
             raise ConflictError(f"Run {run_id} không ở trạng thái BLOCKED")
         try:
-            spec_doc = await self._validate_input(run, from_blocked=True)
-            if spec_doc is None:
-                return
-            await self._set_phase(run, RunPhase.INPUT_READY)
-            plan = await self._gather_and_plan(run, spec_doc.markdown)
-            await self._ensure_worktree(run)
-            await self._coding_loop(run, spec_doc.markdown, plan)
+            await self._run_from_input_validation(run, from_blocked=True)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Run %s resume crashed", run_id)
             await self._fail(run, "INTERNAL", str(exc))
@@ -165,12 +165,27 @@ class RunPipeline:
         return approval
 
     async def continue_after_rejection(self, run_id: str, feedback: str | None) -> None:
+        """Reject + feedback → bounded repair loop mới (PLAN.md §52)."""
         run = self._runs.get(run_id)
         try:
-            await self._repair_after_rejection(run, feedback)
+            if not await self._try_repair(
+                run, "rejected_repair_budget_exhausted", feedback or "human rejected"
+            ):
+                return
+            spec_markdown = self._workspace.read_spec(run.id)
+            plan = await self._orchestrator.build_plan(run, spec_markdown)
+            failure_context = f"Human rejected the previous diff. Feedback: {feedback or '(none)'}"
+            if await self._code_verify_review_loop(run, spec_markdown, plan, failure_context):
+                await self._request_approval_or_commit(run)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Run %s repair-after-rejection crashed", run_id)
             await self._fail(run, "INTERNAL", str(exc))
+
+    async def cancel(self, run_id: str) -> None:
+        run = self._runs.get(run_id)
+        run.cancel(self._clock.now())
+        self._runs.save(run)
+        await self._emit(run, EventType.RUN_CANCELLED, {"phase": run.phase.value})
 
     def _load_approval(self, run_id: str, approval_id: str) -> tuple[ExecutionRun, ApprovalRequest]:
         run = self._runs.get(run_id)
@@ -179,15 +194,23 @@ class RunPipeline:
             raise NotFoundError("Approval không thuộc run này")
         return run, approval
 
-    async def cancel(self, run_id: str) -> None:
-        run = self._runs.get(run_id)
-        run.cancel(self._clock.now())
-        self._runs.save(run)
-        await self._emit(run, EventType.RUN_CANCELLED, {"phase": run.phase.value})
-
     # ── pipeline stages ──────────────────────────────────────────────
 
-    async def _validate_input(self, run: ExecutionRun, from_blocked: bool = False):
+    async def _run_from_input_validation(
+        self, run: ExecutionRun, from_blocked: bool = False
+    ) -> None:
+        spec_doc = await self._validate_input(run, from_blocked)
+        if spec_doc is None:
+            return  # BLOCKED
+        await self._set_phase(run, RunPhase.INPUT_READY)
+        plan = await self._gather_and_plan(run, spec_doc.markdown)
+        await self._ensure_worktree(run)
+        if await self._code_verify_review_loop(run, spec_doc.markdown, plan, None):
+            await self._request_approval_or_commit(run)
+
+    async def _validate_input(
+        self, run: ExecutionRun, from_blocked: bool = False
+    ) -> SpecDocument | None:
         if from_blocked:
             run.transition_to(RunPhase.INPUT_VALIDATING, self._clock.now())
             self._runs.save(run)
@@ -258,11 +281,16 @@ class RunPipeline:
             source=EventSource.GIT,
         )
 
-    async def _coding_loop(
-        self, run: ExecutionRun, spec_markdown: str, plan: ExecutionPlan
-    ) -> None:
-        """CODING → VERIFYING với bounded repair loop, rồi REVIEWING → approval."""
-        failure_context: str | None = None
+    async def _code_verify_review_loop(
+        self,
+        run: ExecutionRun,
+        spec_markdown: str,
+        plan: ExecutionPlan,
+        failure_context: str | None,
+    ) -> bool:
+        """CODING → VERIFYING → REVIEWING với bounded repair.
+
+        True = sẵn sàng cho approval; False = run đã BLOCKED."""
         while True:
             await self._set_phase(run, RunPhase.CODING)
             await self._run_coding_session(run, spec_markdown, plan, failure_context)
@@ -271,28 +299,38 @@ class RunPipeline:
             result = await self._verify(run)
             run.record_verification(result.passed)
             self._runs.save(run)
-            if result.passed:
-                break
+            if not result.passed:
+                failure_context = f"Tests failed:\n{result.summary}\n{result.output_tail}"
+                if not await self._try_repair(
+                    run, "verification_failed_repair_budget_exhausted", result.summary
+                ):
+                    return False
+                continue
 
-            failure_context = f"{result.summary}\n{result.output_tail}"
-            try:
-                await self._set_phase(run, RunPhase.REPAIRING)
-            except RepairBudgetExceededError:
-                run.block("verification_failed_repair_budget_exhausted", self._clock.now())
-                self._runs.save(run)
-                await self._emit(
-                    run,
-                    EventType.RUN_BLOCKED,
-                    {
-                        "reason": "verification_failed_repair_budget_exhausted",
-                        "last_failure": result.summary,
-                    },
-                )
-                return
+            block_context = await self._review(run, spec_markdown, plan)
+            if block_context is not None:
+                failure_context = block_context
+                if not await self._try_repair(
+                    run, "review_block_repair_budget_exhausted", block_context[:500]
+                ):
+                    return False
+                continue
+            return True
 
-        if not await self._review(run):
-            return
-        await self._request_approval_or_commit(run)
+    async def _try_repair(self, run: ExecutionRun, blocked_reason: str, detail: str) -> bool:
+        """Chuyển sang REPAIRING nếu còn budget; hết budget → BLOCKED, trả False."""
+        try:
+            await self._set_phase(run, RunPhase.REPAIRING)
+            return True
+        except RepairBudgetExceededError:
+            run.block(blocked_reason, self._clock.now())
+            self._runs.save(run)
+            await self._emit(
+                run,
+                EventType.RUN_BLOCKED,
+                {"reason": blocked_reason, "detail": detail[:1000]},
+            )
+            return False
 
     async def _run_coding_session(
         self,
@@ -366,45 +404,74 @@ class RunPipeline:
             )
         return result
 
-    async def _review(self, run: ExecutionRun) -> bool:
-        """Deterministic review Phase 1 — reviewer subagents là Phase 3.
+    async def _review(
+        self, run: ExecutionRun, spec_markdown: str, plan: ExecutionPlan
+    ) -> str | None:
+        """Chạy mọi ReviewerPort, emit findings, ghi artifact.
 
-        Trả False nếu review BLOCK (run đã chuyển BLOCKED)."""
+        Trả None nếu không có BLOCK; ngược lại trả failure context cho repair."""
         await self._set_phase(run, RunPhase.REVIEWING)
+        target = run.worktree_path or run.repository.path
+        changes = self._git.diff_stats(target)
+        request = ReviewRequest(
+            run_id=run.id,
+            worktree_path=target,
+            spec_markdown=spec_markdown,
+            diff_text=self._git.diff_text(target),
+            changed_paths=tuple(f.path for f in changes.files),
+            acceptance_refs=tuple(a.acceptance_ref for a in self._acceptance.list_for_run(run.id)),
+            plan_items=tuple(_plan_payload(plan)),
+            tests_passed=run.verification_passed,
+        )
         await self._emit(
             run,
             EventType.REVIEW_STARTED,
-            {"reviewer": "deterministic-gate"},
-            actor_type=ActorType.SUBAGENT,
-            actor_id="change-reviewer",
+            {"reviewers": [r.name for r in self._reviewers]},
         )
-        changes = self._git.diff_stats(run.worktree_path or run.repository.path)
-        findings: list[dict] = []
-        status = "pass"
-        if changes.is_empty:
-            status = "block"
-            findings.append(
+
+        results: list[ReviewResult] = []
+        for reviewer in self._reviewers:
+            result = await reviewer.review(request)
+            results.append(result)
+            await self._emit(
+                run,
+                EventType.REVIEW_COMPLETED,
                 {
-                    "severity": "critical",
-                    "title": "Không có thay đổi nào được tạo ra",
-                    "evidence": ["git diff empty"],
-                    "recommended_action": "Kiểm tra coding session logs",
-                }
+                    "reviewer": result.reviewer,
+                    "status": result.status,
+                    "summary": result.summary,
+                    "findings": [dataclasses.asdict(f) for f in result.findings],
+                },
+                actor_type=ActorType.SUBAGENT,
+                actor_id=result.reviewer,
             )
+
+        artifact_path = self._workspace.write_artifact(
+            run.id,
+            "findings/review.json",
+            json.dumps([dataclasses.asdict(r) for r in results], ensure_ascii=False, indent=2),
+        )
         await self._emit(
             run,
-            EventType.REVIEW_COMPLETED,
-            {"status": status, "findings": findings},
-            actor_type=ActorType.SUBAGENT,
-            actor_id="change-reviewer",
+            EventType.ARTIFACT_CREATED,
+            {"kind": "review_findings", "path": artifact_path},
         )
-        if status == "block":
-            run.block("review_block_no_changes", self._clock.now())
-            self._runs.save(run)
-            await self._emit(run, EventType.RUN_BLOCKED, {"reason": "review_block_no_changes"})
-            return False
-        self._acceptance.update_statuses(run.id, review_status="pass")
-        return True
+
+        blocked = [r for r in results if r.status == "block"]
+        has_warning = any(r.status == "warning" for r in results)
+        aggregate = "block" if blocked else ("warning" if has_warning else "pass")
+        self._acceptance.update_statuses(run.id, review_status=aggregate)
+        if not blocked:
+            return None
+        lines = ["Review BLOCK findings — fix these without weakening gates:"]
+        for r in blocked:
+            for f in r.findings:
+                lines.append(
+                    f"- [{r.reviewer}/{f.severity}] {f.title}"
+                    + (f" (evidence: {'; '.join(f.evidence[:3])})" if f.evidence else "")
+                    + (f" → {f.recommended_action}" if f.recommended_action else "")
+                )
+        return "\n".join(lines)
 
     async def _request_approval_or_commit(self, run: ExecutionRun) -> None:
         await self._set_phase(run, RunPhase.AWAITING_APPROVAL)
@@ -453,47 +520,6 @@ class RunPipeline:
         )
         await self._set_phase(run, RunPhase.COMPLETED)
         await self._emit(run, EventType.RUN_COMPLETED, {"commit_sha": sha})
-
-    async def _repair_after_rejection(self, run: ExecutionRun, feedback: str | None) -> None:
-        """Reject + feedback → bounded repair loop mới (PLAN.md §52)."""
-        try:
-            await self._set_phase(run, RunPhase.REPAIRING)
-        except RepairBudgetExceededError:
-            run.block("rejected_repair_budget_exhausted", self._clock.now())
-            self._runs.save(run)
-            await self._emit(
-                run,
-                EventType.RUN_BLOCKED,
-                {"reason": "rejected_repair_budget_exhausted", "feedback": feedback},
-            )
-            return
-        spec_markdown = self._workspace.read_spec(run.id)
-        plan = await self._orchestrator.build_plan(run, spec_markdown)
-        failure_context = f"Human rejected the previous diff. Feedback: {feedback or '(none)'}"
-        while True:
-            await self._set_phase(run, RunPhase.CODING)
-            await self._run_coding_session(run, spec_markdown, plan, failure_context)
-            await self._set_phase(run, RunPhase.VERIFYING)
-            result = await self._verify(run)
-            run.record_verification(result.passed)
-            self._runs.save(run)
-            if result.passed:
-                break
-            failure_context = f"{result.summary}\n{result.output_tail}"
-            try:
-                await self._set_phase(run, RunPhase.REPAIRING)
-            except RepairBudgetExceededError:
-                run.block("verification_failed_repair_budget_exhausted", self._clock.now())
-                self._runs.save(run)
-                await self._emit(
-                    run,
-                    EventType.RUN_BLOCKED,
-                    {"reason": "verification_failed_repair_budget_exhausted"},
-                )
-                return
-        if not await self._review(run):
-            return
-        await self._request_approval_or_commit(run)
 
     # ── helpers ──────────────────────────────────────────────────────
 

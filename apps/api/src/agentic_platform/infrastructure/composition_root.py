@@ -27,6 +27,9 @@ from agentic_platform.adapters.outbound.persistence.repositories import (
     SqliteEventRepository,
     SqliteRunRepository,
 )
+from agentic_platform.adapters.outbound.reviewers.deterministic import (
+    default_reviewers,
+)
 from agentic_platform.adapters.outbound.tests_runner.subprocess_runner import (
     SubprocessTestRunner,
 )
@@ -126,6 +129,7 @@ class Container:
             test_runner=self.test_runner,
             events=self.event_bus,
             clock=self.clock,
+            reviewers=default_reviewers(),
         )
         self.queries = RunQueries(
             runs=self.runs,

@@ -13,6 +13,8 @@ from typing import Protocol
 from agentic_platform.application.dto import (
     CodingAgentEvent,
     CodingExecutionRequest,
+    ReviewRequest,
+    ReviewResult,
     TestResult,
 )
 from agentic_platform.application.events import RunEvent
@@ -113,6 +115,18 @@ class OrchestratorPort(Protocol):
         plan: ExecutionPlan,
         failure_context: str | None = None,
     ) -> str: ...
+
+
+class ReviewerPort(Protocol):
+    """Reviewer read-only trên diff/worktree, trả structured findings (ADR-012).
+
+    Phase 3 dùng deterministic reviewers; LLM reviewer subagents cắm vào
+    cùng port này sau mà không đổi pipeline."""
+
+    @property
+    def name(self) -> str: ...
+
+    async def review(self, request: ReviewRequest) -> ReviewResult: ...
 
 
 class EventPublisherPort(Protocol):

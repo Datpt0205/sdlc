@@ -1,0 +1,34 @@
+# Chạy cả platform bằng một lệnh:  docker compose up --build
+#
+# Repos muốn cho agent làm việc phải nằm trong ./workspace (mount vào /workspace).
+# Trong form New Run dùng đường dẫn CONTAINER, ví dụ: /workspace/demo-repo
+# Tạo demo repo + spec:  ./scripts/docker-demo.ps1
+#
+# Lưu ý: trong container chỉ chạy được CODING_AGENT=mock (Claude Code CLI cần
+# đăng nhập trên host). Muốn dùng Claude Code thật → chạy native theo README.
+
+services:
+  api:
+    build: ./apps/api
+    ports:
+      - "8000:8000"
+    environment:
+      CODING_AGENT: mock
+      CORS_ORIGINS: http://localhost:3000
+    volumes:
+      - ./workspace:/workspace
+      - ./fixtures:/fixtures:ro
+      - controlplane-data:/data
+      - controlplane-worktrees:/worktrees
+
+  web:
+    build: ./apps/web
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  controlplane-data:
+  controlplane-worktrees:
