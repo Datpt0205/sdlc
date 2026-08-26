@@ -71,6 +71,8 @@ class EventType:
     MCP_TOOL_COMPLETED = "mcp.tool_completed"
     MCP_TOOL_FAILED = "mcp.tool_failed"
 
+    CAPABILITIES_ATTACHED = "capabilities.attached"
+
     ARTIFACT_CREATED = "artifact.created"
     FILESYSTEM_CHANGED = "filesystem.changed"
 
@@ -88,6 +90,11 @@ class EventType:
     GIT_DIFF_UPDATED = "git.diff_updated"
     GIT_COMMIT_REQUESTED = "git.commit_requested"
     GIT_COMMIT_COMPLETED = "git.commit_completed"
+    GIT_PUSH_REQUESTED = "git.push_requested"
+    GIT_PUSH_COMPLETED = "git.push_completed"
+
+    GITHUB_PR_REQUESTED = "github.pr_requested"
+    GITHUB_PR_CREATED = "github.pr_created"
 
     TEST_STARTED = "test.started"
     TEST_COMPLETED = "test.completed"
@@ -99,5 +106,7 @@ class EventType:
     APPROVAL_REQUESTED = "approval.requested"
     APPROVAL_APPROVED = "approval.approved"
     APPROVAL_REJECTED = "approval.rejected"
+
+    BUDGET_EXCEEDED = "budget.exceeded"
 
     ERROR_RAISED = "error.raised"

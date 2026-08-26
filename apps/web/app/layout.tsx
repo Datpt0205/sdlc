@@ -20,12 +20,15 @@ export default function RootLayout({
             <Link href="/" style={{ textDecoration: "none" }}>
               <div className="brand">
                 Agentic Coding Control Plane{" "}
-                <span>— spec vào, working code ra, human duyệt</span>
+                <span>spec vào · working code ra · human duyệt</span>
               </div>
             </Link>
             <span className="spacer" />
-            <Link className="btn" href="/runs/new">
-              + New Run
+            <Link className="btn" href="/compare">
+              So sánh run
+            </Link>
+            <Link className="btn primary" href="/">
+              Run mới
             </Link>
           </div>
         </header>

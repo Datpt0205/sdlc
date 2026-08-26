@@ -5,10 +5,14 @@ Chạy:  python scripts/preflight.py
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):  # console Windows mặc định cp1252
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,7 +65,21 @@ def main() -> int:
     )
     if claude:
         ver = run([claude, "--version"])
-        check("Claude print mode / stream-json", ver is not None, ver or "", optional=True)
+        # npm shim có thể trỏ tới stub "native binary not installed" — output khi đó
+        # KHÔNG phải số version. Bắt đúng bệnh thay vì báo xanh nhầm.
+        looks_like_version = bool(ver and re.match(r"^\d+\.\d+", ver.strip()))
+        check(
+            "Claude print mode / stream-json",
+            looks_like_version,
+            ver
+            if looks_like_version
+            else (
+                "binary hỏng (npm postinstall chưa chạy) — sửa bằng: "
+                "node %APPDATA%/npm/node_modules/@anthropic-ai/claude-code/install.cjs"
+                " — hoặc đặt CLAUDE_BIN trỏ tới claude.exe thật"
+            ),
+            optional=True,
+        )
 
     api_venv = ROOT / "apps" / "api" / ".venv"
     check(

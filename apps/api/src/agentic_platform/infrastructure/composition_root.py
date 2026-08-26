@@ -7,7 +7,11 @@ import contextlib
 import logging
 import os
 from datetime import UTC, datetime
+from pathlib import Path
 
+from agentic_platform.adapters.outbound.capabilities.claude_dir_catalog import (
+    ClaudeDirCapabilityCatalog,
+)
 from agentic_platform.adapters.outbound.claude_code.cli_adapter import (
     ClaudeCodeCliAdapter,
 )
@@ -17,11 +21,14 @@ from agentic_platform.adapters.outbound.eventbus.sqlite_bus import (
 from agentic_platform.adapters.outbound.figma.rest_context import (
     FigmaRestContextAdapter,
 )
+from agentic_platform.adapters.outbound.filesystem.spec_catalog import FilesystemSpecCatalog
 from agentic_platform.adapters.outbound.filesystem.workspace import LocalRunWorkspace
 from agentic_platform.adapters.outbound.git.local_git import LocalGitAdapter
+from agentic_platform.adapters.outbound.github.gh_cli_write import GhCliPrWriteAdapter
 from agentic_platform.adapters.outbound.github.rest_context import (
     GitHubRestContextAdapter,
 )
+from agentic_platform.adapters.outbound.github.rest_write import GitHubPrWriteAdapter
 from agentic_platform.adapters.outbound.mock_coding.mock_adapter import (
     MockCodingAgentAdapter,
 )
@@ -31,7 +38,10 @@ from agentic_platform.adapters.outbound.orchestrator.simple_planner import (
 from agentic_platform.adapters.outbound.persistence.repositories import (
     SqliteAcceptanceRepository,
     SqliteApprovalRepository,
+    SqliteArtifactRepository,
+    SqliteCodingSessionRepository,
     SqliteEventRepository,
+    SqliteMaintenanceRepository,
     SqliteRunRepository,
 )
 from agentic_platform.adapters.outbound.reviewers.deterministic import (
@@ -43,14 +53,53 @@ from agentic_platform.adapters.outbound.tests_runner.browser_verifier import (
 from agentic_platform.adapters.outbound.tests_runner.subprocess_runner import (
     SubprocessTestRunner,
 )
-from agentic_platform.application.ports import CodingAgentPort
+from agentic_platform.application.ports import CodingAgentPort, GitHubWritePort
 from agentic_platform.application.use_cases.create_run import CreateRunUseCase
+from agentic_platform.application.use_cases.maintenance import RetentionCleanupUseCase
 from agentic_platform.application.use_cases.pipeline import RunPipeline
 from agentic_platform.application.use_cases.queries import RunQueries
 from agentic_platform.infrastructure.config import Settings
 from agentic_platform.infrastructure.db import create_db
+from agentic_platform.infrastructure.session_policy import write_session_settings
 
 logger = logging.getLogger(__name__)
+
+
+def export_secrets_to_process_env(settings: Settings) -> list[str]:
+    """Đưa secret từ .env vào process env, trả về tên biến đã export.
+
+    pydantic-settings chỉ nạp .env vào object Settings — KHÔNG vào os.environ.
+    Nhưng tiến trình con (Claude Code + MCP server) expand `${GITHUB_TOKEN}` từ
+    môi trường của chính nó, nên thiếu bước này thì MCP có token trong .env vẫn
+    fail auth. Chỉ export tên biến; giá trị không bao giờ đi vào log/event
+    (ADR-009)."""
+    exported: list[str] = []
+    for name, value in (
+        ("GITHUB_TOKEN", settings.github_token),
+        ("FIGMA_TOKEN", settings.figma_token),
+    ):
+        if value and not os.environ.get(name):
+            os.environ[name] = value
+            exported.append(name)
+    return exported
+
+
+def build_github_write(settings: Settings) -> GitHubWritePort:
+    """PR backend (PLAN.md §48 capability detection, không đoán version).
+
+    Có GITHUB_TOKEN → REST. Không có → `gh` CLI, vì gh tự giữ OAuth token riêng
+    sau `gh auth login` nên máy không cần tạo Personal Access Token."""
+    backend = settings.github_pr_backend.strip().lower()
+    if backend == "rest" or (backend == "auto" and settings.github_token):
+        return GitHubPrWriteAdapter(token=settings.github_token)
+    if backend not in ("auto", "gh"):
+        logger.warning("GITHUB_PR_BACKEND=%s không hợp lệ — dùng gh CLI", backend)
+    return GhCliPrWriteAdapter()
+
+
+def _repo_root_of(settings: Settings) -> Path:
+    """Repo root của control plane — nơi chứa .claude/hooks/."""
+    return settings.capabilities_path.parent
 
 
 class SystemClock:
@@ -105,6 +154,9 @@ class RunTaskManager:
 class Container:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or Settings()
+        exported = export_secrets_to_process_env(self.settings)
+        if exported:
+            logger.info("Đã export cho tiến trình con: %s", ", ".join(exported))
         self.engine, self.session_factory = create_db(self.settings.database_url)
 
         # outbound adapters
@@ -112,11 +164,22 @@ class Container:
         self.event_repo = SqliteEventRepository(self.session_factory)
         self.approvals = SqliteApprovalRepository(self.session_factory)
         self.acceptance = SqliteAcceptanceRepository(self.session_factory)
+        self.artifacts = SqliteArtifactRepository(self.session_factory)
+        self.coding_session_repo = SqliteCodingSessionRepository(self.session_factory)
+        self.maintenance_repo = SqliteMaintenanceRepository(self.session_factory)
         self.event_bus = self._build_event_bus()
         self.workspace = LocalRunWorkspace(str(self.settings.data_path))
         self.git = LocalGitAdapter(str(self.settings.worktree_path))
+        self.specs = FilesystemSpecCatalog(str(self.settings.specs_path))
+        self.capabilities = ClaudeDirCapabilityCatalog(
+            claude_dir=str(self.settings.capabilities_path),
+            mcp_config_path=str(self.settings.mcp_config_path),
+            runs_dir=str(self.settings.data_path / "runs"),
+        )
         self.orchestrator = self._build_orchestrator()
-        self.test_runner = SubprocessTestRunner(self.settings.test_timeout_seconds)
+        self.test_runner = SubprocessTestRunner(
+            self.settings.test_timeout_seconds, self.settings.test_env_file
+        )
         self.coding_agent: CodingAgentPort = self._build_coding_agent()
         self.clock = SystemClock()
 
@@ -127,6 +190,7 @@ class Container:
             workspace=self.workspace,
             events=self.event_bus,
             clock=self.clock,
+            capabilities=self.capabilities,
         )
         self.pipeline = RunPipeline(
             runs=self.runs,
@@ -141,12 +205,16 @@ class Container:
             clock=self.clock,
             reviewers=default_reviewers(),
             github_context=GitHubRestContextAdapter(token=self.settings.github_token),
+            github_write=build_github_write(self.settings),
             figma_context=FigmaRestContextAdapter(token=self.settings.figma_token),
             browser_verifier=(
                 PlaywrightBrowserVerifier(self.settings.browser_timeout_seconds)
                 if self.settings.browser_verification
                 else None
             ),
+            artifacts=self.artifacts,
+            coding_sessions=self.coding_session_repo,
+            capabilities=self.capabilities,
         )
         self.queries = RunQueries(
             runs=self.runs,
@@ -154,6 +222,16 @@ class Container:
             approvals=self.approvals,
             acceptance=self.acceptance,
             git=self.git,
+            clock=self.clock,
+            artifacts=self.artifacts,
+            coding_sessions=self.coding_session_repo,
+        )
+        self.retention = RetentionCleanupUseCase(
+            maintenance=self.maintenance_repo,
+            events=self.event_repo,
+            workspace=self.workspace,
+            clock=self.clock,
+            default_retention_days=self.settings.event_retention_days,
         )
         self.tasks = RunTaskManager(self.pipeline)
 
@@ -208,5 +286,8 @@ class Container:
             return ClaudeCodeCliAdapter(
                 claude_bin=self.settings.claude_bin,
                 timeout_seconds=self.settings.coding_timeout_seconds,
+                settings_path=write_session_settings(
+                    self.settings.data_path, _repo_root_of(self.settings)
+                ),
             )
         return MockCodingAgentAdapter()

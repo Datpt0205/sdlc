@@ -15,9 +15,14 @@ from datetime import datetime
 
 from .errors import (
     ApprovalRequiredError,
+    ExternalWriteNotAllowedError,
     InvalidTransitionError,
+    ModelBudgetExceededError,
+    PullRequestRequiresPushError,
+    PushRequiresCommitError,
     RepairBudgetExceededError,
     RunImmutableError,
+    SubagentBudgetExceededError,
     VerificationRequiredError,
 )
 from .values import (
@@ -54,6 +59,10 @@ class ExecutionRun:
     verification_passed: bool = False
     approval_granted: bool = False
     commit_sha: str | None = None
+    pushed: bool = False
+    pull_request_url: str | None = None
+    subagents_used: int = 0
+    model_cost_usd: float = 0.0
 
     created_at: datetime | None = None
     started_at: datetime | None = None
@@ -128,3 +137,36 @@ class ExecutionRun:
 
     def record_commit(self, sha: str) -> None:
         self.commit_sha = sha
+
+    # ── External write (ADR-008): chỉ sau commit, chỉ khi human bật ─────
+
+    def record_push(self) -> None:
+        if not self.options.allow_github_write:
+            raise ExternalWriteNotAllowedError()
+        if not self.commit_sha:
+            raise PushRequiresCommitError()
+        self.pushed = True
+
+    def record_pull_request(self, url: str) -> None:
+        if not self.options.allow_github_write:
+            raise ExternalWriteNotAllowedError()
+        if not self.pushed:
+            raise PullRequestRequiresPushError()
+        self.pull_request_url = url
+
+    # ── Budget invariants (PLAN.md §37) ────────────────────────────────
+
+    def record_subagent(self) -> None:
+        """Đếm subagent; vượt budget ⇒ dừng, không để fan-out vô hạn."""
+        self.subagents_used += 1
+        if self.subagents_used > self.budget.max_subagents:
+            raise SubagentBudgetExceededError(self.subagents_used, self.budget.max_subagents)
+
+    def record_model_cost(self, usd: float) -> None:
+        """Cộng dồn chi phí model đã quan sát được; vượt budget ⇒ dừng run."""
+        if usd <= 0:
+            return
+        self.model_cost_usd += usd
+        limit = self.budget.max_model_budget_usd
+        if limit is not None and self.model_cost_usd > limit:
+            raise ModelBudgetExceededError(self.model_cost_usd, limit)

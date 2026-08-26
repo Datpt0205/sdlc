@@ -9,9 +9,13 @@ import pytest
 from agentic_platform.adapters.outbound.persistence.repositories import (
     SqliteAcceptanceRepository,
     SqliteApprovalRepository,
+    SqliteArtifactRepository,
+    SqliteCodingSessionRepository,
     SqliteEventRepository,
+    SqliteMaintenanceRepository,
     SqliteRunRepository,
 )
+from agentic_platform.application.dto import CodingSessionRecord, RunArtifact
 from agentic_platform.application.errors import NotFoundError
 from agentic_platform.application.events import RunEvent
 from agentic_platform.domain.approval.approval import ApprovalAction, ApprovalRequest
@@ -107,3 +111,118 @@ def test_acceptance_replace_and_update(session_factory) -> None:
     assert [i.acceptance_ref for i in items] == ["AC-01", "AC-02"]
     assert all(i.implementation_status == "implemented" for i in items)
     assert all(i.test_status == "tested" for i in items)
+
+
+# ── Artifacts / coding sessions / retention purge ────────────────────
+
+
+def test_artifact_index_roundtrip_and_dedup(session_factory) -> None:
+    SqliteRunRepository(session_factory).add(make_run())
+    repo = SqliteArtifactRepository(session_factory)
+    repo.add(
+        RunArtifact(
+            run_id="r1",
+            kind="review_findings",
+            path="C:/data/r1/findings/review.json",
+            relative_path="findings/review.json",
+            size_bytes=10,
+            created_at="2026-08-20T00:00:00+00:00",
+        )
+    )
+    # ghi lại cùng path (repair loop) ⇒ cập nhật, không nhân bản
+    repo.add(
+        RunArtifact(
+            run_id="r1",
+            kind="review_findings",
+            path="C:/data/r1/findings/review.json",
+            relative_path="findings/review.json",
+            size_bytes=99,
+            created_at="2026-08-20T01:00:00+00:00",
+        )
+    )
+    items = repo.list_for_run("r1")
+    assert len(items) == 1
+    assert items[0].size_bytes == 99
+
+
+def test_coding_session_start_then_finish(session_factory) -> None:
+    SqliteRunRepository(session_factory).add(make_run())
+    repo = SqliteCodingSessionRepository(session_factory)
+    started = repo.start(
+        CodingSessionRecord(
+            run_id="r1", session_index=0, provider="claude_cli", started_at="2026-08-20T00:00:00"
+        )
+    )
+    assert started.id is not None
+    repo.finish(
+        CodingSessionRecord(
+            run_id="r1",
+            session_index=0,
+            provider="claude_cli",
+            started_at="2026-08-20T00:00:00",
+            completed_at="2026-08-20T00:05:00",
+            success=True,
+            turns=5,
+            input_tokens=100,
+            output_tokens=30,
+            cost_usd=0.12,
+            id=started.id,
+        )
+    )
+    records = repo.list_for_run("r1")
+    assert len(records) == 1
+    assert records[0].turns == 5
+    assert records[0].cost_usd == 0.12
+
+
+def test_retention_purges_only_terminal_runs(session_factory) -> None:
+    runs = SqliteRunRepository(session_factory)
+    events = SqliteEventRepository(session_factory)
+
+    done = make_run("r-done")
+    done.phase = RunPhase.COMPLETED
+    done.completed_at = datetime(2026, 1, 1, tzinfo=UTC)
+    runs.add(done)
+    events.append(RunEvent(run_id="r-done", type="run.completed"))
+
+    live = make_run("r-live")
+    runs.add(live)
+    events.append(RunEvent(run_id="r-live", type="run.started"))
+
+    maintenance = SqliteMaintenanceRepository(session_factory)
+    cutoff = datetime(2026, 6, 1, tzinfo=UTC).isoformat()
+    assert maintenance.list_terminal_runs_before(cutoff) == ["r-done"]
+
+    assert maintenance.purge_run("r-done") == 1
+    with pytest.raises(NotFoundError):
+        runs.get("r-done")
+    assert events.list_events("r-done") == []
+
+    # run đang sống không bị đụng tới — event log còn nguyên
+    assert runs.get("r-live").id == "r-live"
+    assert len(events.list_events("r-live")) == 1
+
+
+def test_retention_refuses_to_purge_live_run(session_factory) -> None:
+    runs = SqliteRunRepository(session_factory)
+    runs.add(make_run("r-live"))
+    maintenance = SqliteMaintenanceRepository(session_factory)
+    with pytest.raises(NotFoundError):
+        maintenance.purge_run("r-live")
+    assert runs.get("r-live").id == "r-live"
+
+
+def test_run_roundtrip_keeps_external_write_state(session_factory) -> None:
+    repo = SqliteRunRepository(session_factory)
+    run = make_run("r-pr")
+    run.commit_sha = "abc"
+    run.pushed = True
+    run.pull_request_url = "https://github.com/o/r/pull/3"
+    run.subagents_used = 4
+    run.model_cost_usd = 1.25
+    repo.add(run)
+    loaded = repo.get("r-pr")
+    assert loaded.pushed is True
+    assert loaded.pull_request_url == "https://github.com/o/r/pull/3"
+    assert loaded.subagents_used == 4
+    assert loaded.model_cost_usd == 1.25

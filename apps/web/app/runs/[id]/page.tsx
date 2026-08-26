@@ -12,6 +12,10 @@ import { Timeline } from "@/components/Timeline";
 import { DiffPanel } from "@/components/DiffPanel";
 import { ApprovalPanel, BlockedPanel } from "@/components/ApprovalPanel";
 import { ReviewPanel } from "@/components/ReviewPanel";
+import { MetricsPanel } from "@/components/MetricsPanel";
+import { ArtifactsPanel } from "@/components/ArtifactsPanel";
+import { AgentCommandsPanel } from "@/components/AgentCommandsPanel";
+import { statusLabel } from "@/lib/labels";
 import type { RunEvent } from "@/lib/types";
 
 const AC_ICON: Record<string, string> = {
@@ -68,6 +72,13 @@ export default function RunCockpit({
     () => [...events].reverse().find((e) => e.type === "coding.usage")?.payload,
     [events],
   );
+  // Executor thật sự đã chạy — lấy từ event do adapter phát ra, không đoán.
+  const executor = useMemo(
+    () =>
+      [...events].reverse().find((e) => e.type === "coding.session_started")
+        ?.payload,
+    [events],
+  );
 
   if (error)
     return <div className="failed-box">{(error as Error).message}</div>;
@@ -85,7 +96,7 @@ export default function RunCockpit({
         <h1 style={{ margin: 0 }}>
           {run.run_title ?? `Run ${run.id.slice(0, 8)}`}
         </h1>
-        <span className={`pill ${run.status}`}>{run.status}</span>
+        <span className={`pill ${run.status}`}>{statusLabel(run.status)}</span>
         <span className="spacer" />
         {active && (
           <button
@@ -93,11 +104,11 @@ export default function RunCockpit({
             disabled={cancel.isPending}
             onClick={() => cancel.mutate()}
           >
-            Cancel Run
+            Huỷ run
           </button>
         )}
       </div>
-      <p className="muted" style={{ margin: "4px 0 0" }}>
+      <p className="muted" style={{ margin: "6px 0 0" }}>
         <code>{run.repository_path}</code> · base <code>{run.base_branch}</code>
         {run.branch_name && (
           <>
@@ -126,6 +137,15 @@ export default function RunCockpit({
           <b>Hoàn tất.</b> Commit <code>{run.commit_sha?.slice(0, 12)}</code>{" "}
           trên branch <code>{run.branch_name}</code> (worktree cô lập —
           repo gốc không bị đụng).
+          {run.pushed && " Branch đã push lên remote."}
+          {run.pull_request_url && (
+            <>
+              {" "}
+              <a href={run.pull_request_url} target="_blank" rel="noreferrer">
+                Mở pull request ↗
+              </a>
+            </>
+          )}
         </div>
       )}
 
@@ -181,9 +201,9 @@ export default function RunCockpit({
         <div>
           <div className="card">
             <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
-              <h2 style={{ margin: 0 }}>Agent activity</h2>
+              <h2 style={{ margin: 0 }}>Hoạt động của agent</h2>
               <span className="muted">
-                mới nhất trên cùng · bấm dòng xem chi tiết · {events.length} events
+                mới nhất trên cùng · bấm để xem chi tiết · {events.length} events
               </span>
             </div>
             <div style={{ marginTop: 10 }}>
@@ -220,22 +240,71 @@ export default function RunCockpit({
                 <code>{run.commit_sha?.slice(0, 10) ?? "—"}</code>
               </span>
             </div>
+            <div className="kv">
+              <span className="k">Pull request</span>
+              <span className="v">
+                {run.pull_request_url ? (
+                  <a href={run.pull_request_url} target="_blank" rel="noreferrer">
+                    {run.pull_request_url.split("/").slice(-2).join("/")} ↗
+                  </a>
+                ) : (
+                  "—"
+                )}
+              </span>
+            </div>
             {usage != null && (
               <div className="kv">
                 <span className="k">Coding turns</span>
                 <span className="v">{String(usage.turns ?? "—")}</span>
               </div>
             )}
+            <div className="kv">
+              <span className="k">Executor</span>
+              <span className="v">
+                {executor ? (
+                  <>
+                    <code>{String(executor.provider ?? "?")}</code>
+                    {executor.model ? ` · ${String(executor.model)}` : ""}
+                  </>
+                ) : (
+                  "—"
+                )}
+              </span>
+            </div>
+            {executor?.session_id != null && (
+              <>
+                <div className="kv">
+                  <span className="k">Claude session</span>
+                  <span className="v" title={String(executor.session_id)}>
+                    <code>{String(executor.session_id)}</code>
+                  </span>
+                </div>
+                <details className="resume">
+                  <summary>Mở lại session này trong terminal</summary>
+                  <code>
+                    {`cd "${detail.worktree_path}"\nclaude --resume ${String(
+                      executor.session_id,
+                    )}`}
+                  </code>
+                  <p className="hint">
+                    Đây là <b>session id của Claude</b> — khác run id trên URL. Chạy
+                    trong terminal thật (không gõ vào cửa sổ chat Claude), và phải{" "}
+                    <code>cd</code> đúng worktree vì session lưu theo thư mục.
+                    Transcript nằm ở <code>~/.claude/projects/</code>.
+                  </p>
+                </details>
+              </>
+            )}
           </div>
 
           <div className="card">
             <h3 style={{ marginTop: 0 }}>
-              Changes{" "}
+              Thay đổi{" "}
               <button
                 style={{ float: "right", padding: "3px 12px", fontSize: "0.8em" }}
                 onClick={() => setShowDiff(!showDiff)}
               >
-                {showDiff ? "Ẩn diff" : "Review Diff"}
+                {showDiff ? "Ẩn diff" : "Xem diff"}
               </button>
             </h3>
             {changedFiles.length === 0 && (
@@ -251,7 +320,41 @@ export default function RunCockpit({
             ))}
           </div>
 
+          <AgentCommandsPanel events={events} />
+
           <ReviewPanel events={events} />
+
+          <MetricsPanel runId={id} />
+
+          <ArtifactsPanel runId={id} />
+
+          {(detail.capabilities.skills.length > 0 ||
+            detail.capabilities.agents.length > 0 ||
+            detail.capabilities.mcp_servers.length > 0) && (
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>Capabilities</h3>
+              {(
+                [
+                  ["Skills", detail.capabilities.skills],
+                  ["Subagents", detail.capabilities.agents],
+                  ["MCP", detail.capabilities.mcp_servers],
+                ] as [string, string[]][]
+              )
+                .filter(([, names]) => names.length > 0)
+                .map(([label, names]) => (
+                  <div key={label} className="kv">
+                    <span className="k">{label}</span>
+                    <span className="v">
+                      {names.map((n) => (
+                        <span key={n} className="tag tool" style={{ marginLeft: 4 }}>
+                          {n}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                ))}
+            </div>
+          )}
 
           {detail.figma_url && (
             <div className="card">

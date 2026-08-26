@@ -33,9 +33,17 @@ export function ApprovalPanel({
   });
 
   const p = pending.request_payload;
+  const willPush = pending.action === "CREATE_PR";
+  const willCreatePr = willPush && p.create_pr === true;
   return (
     <div className="approval-box">
-      <h3 style={{ marginTop: 0 }}>Chờ duyệt: {pending.action}</h3>
+      <h3 style={{ marginTop: 0 }}>
+        {willCreatePr
+          ? "Chờ duyệt: commit + push + tạo pull request"
+          : willPush
+            ? "Chờ duyệt: commit + push"
+            : "Chờ duyệt: commit"}
+      </h3>
       <div className="kv">
         <span className="k">Branch</span>
         <span className="v">
@@ -60,6 +68,22 @@ export function ApprovalPanel({
           </span>
         </span>
       </div>
+      {willPush && (
+        <>
+          <div className="kv">
+            <span className="k">Remote</span>
+            <span className="v">
+              <code>{String(p.remote ?? "— thiếu remote origin —")}</code>
+            </span>
+          </div>
+          <div className="kv">
+            <span className="k">PR base</span>
+            <span className="v">
+              <code>{String(p.pr_base ?? detail.run.base_branch)}</code>
+            </span>
+          </div>
+        </>
+      )}
       {(approve.error ?? reject.error) && (
         <p style={{ color: "var(--err)" }}>
           {((approve.error ?? reject.error) as Error).message}
@@ -71,10 +95,16 @@ export function ApprovalPanel({
           disabled={approve.isPending || reject.isPending}
           onClick={() => approve.mutate()}
         >
-          {approve.isPending ? "Đang commit…" : "Approve Commit"}
+          {approve.isPending
+            ? "Đang thực hiện…"
+            : willCreatePr
+              ? "Duyệt: commit + push + PR"
+              : willPush
+                ? "Duyệt: commit + push"
+                : "Duyệt & commit"}
         </button>
         <button className="danger" onClick={() => setShowReject(!showReject)}>
-          Reject + Feedback
+          Từ chối kèm góp ý
         </button>
       </div>
       {showReject && (
@@ -91,7 +121,7 @@ export function ApprovalPanel({
             disabled={reject.isPending || !feedback.trim()}
             onClick={() => reject.mutate()}
           >
-            {reject.isPending ? "Đang gửi…" : "Xác nhận reject"}
+            {reject.isPending ? "Đang gửi…" : "Xác nhận từ chối"}
           </button>
         </div>
       )}

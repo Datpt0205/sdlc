@@ -136,3 +136,11 @@ class LocalGitAdapter:
 
     def remove_worktree(self, repo_path: str, worktree_path: str) -> None:
         self._git(repo_path, "worktree", "remove", "--force", worktree_path, check=False)
+
+    def remote_url(self, worktree_path: str, remote: str = "origin") -> str | None:
+        url = self._git(worktree_path, "remote", "get-url", remote, check=False).strip()
+        return url or None
+
+    def push_branch(self, worktree_path: str, branch: str, remote: str = "origin") -> None:
+        """Push branch lên remote. Không bao giờ --force (ADR-008)."""
+        self._git(worktree_path, "push", "--set-upstream", remote, branch)

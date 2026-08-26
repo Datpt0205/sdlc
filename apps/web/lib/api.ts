@@ -2,14 +2,23 @@
 
 import type {
   Approval,
+  Capability,
+  CodingSession,
   CreateRunRequest,
   DiffView,
+  InstallCapabilityRequest,
+  Overview,
+  RetentionReport,
+  RunArtifact,
+  RunComparison,
+  RunDefaults,
   RunDetail,
+  RunMetrics,
   RunSummary,
 } from "./types";
 
 export const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8888";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -30,9 +39,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  base: API_BASE,
   listRuns: () => request<RunSummary[]>("/api/runs"),
   getRun: (id: string) => request<RunDetail>(`/api/runs/${id}`),
   getDiff: (id: string) => request<DiffView>(`/api/runs/${id}/diff`),
+  getMetrics: (id: string) => request<RunMetrics>(`/api/runs/${id}/metrics`),
+  getDefaults: () => request<RunDefaults>("/api/defaults"),
+  getOverview: (recent = 20) => request<Overview>(`/api/overview?recent=${recent}`),
+  listCapabilities: () => request<Capability[]>("/api/capabilities"),
+  installCapability: (body: InstallCapabilityRequest) =>
+    request<Capability>("/api/capabilities", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getArtifacts: (id: string) => request<RunArtifact[]>(`/api/runs/${id}/artifacts`),
+  getSessions: (id: string) => request<CodingSession[]>(`/api/runs/${id}/sessions`),
+  compareRuns: (a: string, b: string) =>
+    request<RunComparison>(
+      `/api/runs/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`,
+    ),
+  runRetention: (retentionDays: number) =>
+    request<RetentionReport>("/api/maintenance/retention", {
+      method: "POST",
+      body: JSON.stringify({ retention_days: retentionDays }),
+    }),
   createRun: (body: CreateRunRequest) =>
     request<RunSummary>("/api/runs", {
       method: "POST",

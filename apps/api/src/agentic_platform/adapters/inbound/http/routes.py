@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import binascii
 import contextlib
 import json
+import os
+from base64 import b64decode
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -20,12 +23,23 @@ from agentic_platform.domain.execution.errors import ExecutionDomainError
 
 from .schemas import (
     ApprovalResponse,
+    ArtifactResponse,
+    CapabilityResponse,
+    CodingSessionResponse,
     CreateRunBody,
+    DefaultsResponse,
     DiffResponse,
+    InstallCapabilityBody,
+    OverviewResponse,
     ResolveApprovalBody,
     ResolveInputsBody,
+    RetentionBody,
+    RetentionResponse,
+    RunComparisonResponse,
     RunDetailResponse,
+    RunMetricsResponse,
     RunSummaryResponse,
+    SpecSummaryResponse,
 )
 
 if TYPE_CHECKING:
@@ -67,6 +81,20 @@ async def create_run(body: CreateRunBody, request: Request) -> RunSummaryRespons
 async def list_runs(request: Request) -> list[RunSummaryResponse]:
     c = _container(request)
     return [RunSummaryResponse.from_domain(r) for r in c.queries.list_runs()]
+
+
+@router.get("/runs/compare", response_model=RunComparisonResponse)
+async def compare_runs(a: str, b: str, request: Request) -> RunComparisonResponse:
+    """Run comparison (PLAN.md §40 Phase 6) — cùng định nghĩa metric cho cả hai."""
+    c = _container(request)
+    try:
+        metrics_a, metrics_b = c.queries.compare(a, b)
+    except (ApplicationError, ExecutionDomainError) as exc:
+        raise _http_error(exc) from exc
+    return RunComparisonResponse(
+        a=RunMetricsResponse.from_domain(metrics_a),
+        b=RunMetricsResponse.from_domain(metrics_b),
+    )
 
 
 @router.get("/runs/{run_id}", response_model=RunDetailResponse)
@@ -185,6 +213,98 @@ async def get_diff(run_id: str, request: Request) -> DiffResponse:
         additions=diff.additions,
         deletions=diff.deletions,
         text=diff.text,
+    )
+
+
+@router.get("/runs/{run_id}/artifacts", response_model=list[ArtifactResponse])
+async def list_artifacts(run_id: str, request: Request) -> list[ArtifactResponse]:
+    c = _container(request)
+    try:
+        artifacts = c.queries.list_artifacts(run_id)
+    except (ApplicationError, ExecutionDomainError) as exc:
+        raise _http_error(exc) from exc
+    return [ArtifactResponse.from_domain(a) for a in artifacts]
+
+
+@router.get("/runs/{run_id}/sessions", response_model=list[CodingSessionResponse])
+async def list_coding_sessions(run_id: str, request: Request) -> list[CodingSessionResponse]:
+    c = _container(request)
+    try:
+        sessions = c.queries.list_coding_sessions(run_id)
+    except (ApplicationError, ExecutionDomainError) as exc:
+        raise _http_error(exc) from exc
+    return [CodingSessionResponse.from_domain(s) for s in sessions]
+
+
+@router.get("/runs/{run_id}/metrics", response_model=RunMetricsResponse)
+async def get_metrics(run_id: str, request: Request) -> RunMetricsResponse:
+    c = _container(request)
+    try:
+        return RunMetricsResponse.from_domain(c.queries.get_metrics(run_id))
+    except (ApplicationError, ExecutionDomainError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/maintenance/retention", response_model=RetentionResponse)
+async def run_retention(body: RetentionBody, request: Request) -> RetentionResponse:
+    """Archive + purge run đã terminal quá hạn giữ (PLAN.md §40 Phase 6)."""
+    c = _container(request)
+    try:
+        report = c.retention.execute(body.retention_days)
+    except (ApplicationError, ExecutionDomainError) as exc:
+        raise _http_error(exc) from exc
+    return RetentionResponse.from_domain(report)
+
+
+@router.get("/overview", response_model=OverviewResponse)
+async def get_overview(request: Request, recent: int = 20) -> OverviewResponse:
+    """Dashboard: đếm run theo trạng thái + usage + trace mới nhất."""
+    c = _container(request)
+    return OverviewResponse.from_domain(c.queries.get_overview(min(max(recent, 1), 100)))
+
+
+@router.get("/defaults", response_model=DefaultsResponse)
+async def get_defaults(request: Request) -> DefaultsResponse:
+    """Repo + danh sách spec dựng sẵn để form New Run không phải gõ path."""
+    c = _container(request)
+    return DefaultsResponse(
+        repository_path=c.settings.default_repository,
+        base_branch=c.settings.default_base_branch,
+        specs=[SpecSummaryResponse.from_domain(s) for s in c.specs.list_specs()],
+    )
+
+
+@router.get("/capabilities", response_model=list[CapabilityResponse])
+async def list_capabilities(request: Request) -> list[CapabilityResponse]:
+    """Skill/subagent/MCP có thể gắn vào run (đọc từ .claude/ + .mcp.json)."""
+    c = _container(request)
+    try:
+        items = c.capabilities.list_all()
+    except (ApplicationError, ExecutionDomainError) as exc:
+        raise _http_error(exc) from exc
+    # env_ready: chỉ kiểm tra biến CÓ tồn tại hay không, không đọc giá trị (ADR-009)
+    return [
+        CapabilityResponse.from_domain(
+            info, env_ready=all(os.environ.get(name) for name in info.requires_env)
+        )
+        for info in items
+    ]
+
+
+@router.post("/capabilities", response_model=CapabilityResponse, status_code=201)
+async def install_capability(body: InstallCapabilityBody, request: Request) -> CapabilityResponse:
+    """Thêm skill (.md/.zip) hoặc subagent (.md) vào catalog từ UI."""
+    c = _container(request)
+    try:
+        content = b64decode(body.content_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise _http_error(InvalidInputError(f"content_base64 không hợp lệ: {exc}")) from exc
+    try:
+        info = c.capabilities.install(body.kind, body.filename, content, body.overwrite)
+    except (ApplicationError, ExecutionDomainError) as exc:
+        raise _http_error(exc) from exc
+    return CapabilityResponse.from_domain(
+        info, env_ready=all(os.environ.get(name) for name in info.requires_env)
     )
 
 

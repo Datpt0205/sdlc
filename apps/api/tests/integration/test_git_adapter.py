@@ -95,3 +95,44 @@ def test_commit_all_creates_commit_on_agent_branch(adapter: LocalGitAdapter, rep
         check=True,
     ).stdout
     assert "add feature" in log
+
+
+# ── Remote / push (external write, PLAN.md Phase 5) ──────────────────
+
+
+def test_remote_url_is_none_without_origin(adapter: LocalGitAdapter, repo: Path) -> None:
+    assert adapter.remote_url(str(repo)) is None
+
+
+def test_push_branch_publishes_agent_branch(
+    adapter: LocalGitAdapter, repo: Path, tmp_path: Path
+) -> None:
+    remote = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(remote)], check=True, capture_output=True
+    )
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-u", "origin", "main")
+
+    ws = adapter.create_worktree(str(repo), "main", "cafe0000-x")
+    Path(ws.worktree_path, "pushed.py").write_text("x = 1\n", encoding="utf-8")
+    adapter.commit_all(ws.worktree_path, "feat: pushed")
+
+    assert adapter.remote_url(ws.worktree_path) == str(remote)
+    adapter.push_branch(ws.worktree_path, ws.branch_name)
+
+    branches = subprocess.run(
+        ["git", "-C", str(remote), "branch", "--list"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ws.branch_name in branches
+
+
+def test_push_branch_raises_git_error_without_remote(adapter: LocalGitAdapter, repo: Path) -> None:
+    ws = adapter.create_worktree(str(repo), "main", "dead0000-x")
+    Path(ws.worktree_path, "x.py").write_text("x = 1\n", encoding="utf-8")
+    adapter.commit_all(ws.worktree_path, "feat: x")
+    with pytest.raises(GitError):
+        adapter.push_branch(ws.worktree_path, ws.branch_name)

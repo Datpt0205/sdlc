@@ -48,18 +48,8 @@ def normalize_stream_line(obj: dict[str, Any]) -> list[CodingAgentEvent]:
         return _normalize_tool_results(obj)
 
     if msg_type == "result":
-        usage = obj.get("usage") or {}
         return [
-            CodingAgentEvent(
-                "usage",
-                {
-                    "input_tokens": usage.get("input_tokens"),
-                    "output_tokens": usage.get("output_tokens"),
-                    "turns": obj.get("num_turns"),
-                    "cost_usd": obj.get("total_cost_usd"),
-                    "duration_ms": obj.get("duration_ms"),
-                },
-            ),
+            CodingAgentEvent("usage", _normalize_usage(obj)),
             CodingAgentEvent(
                 "session_completed",
                 {
@@ -71,6 +61,42 @@ def normalize_stream_line(obj: dict[str, Any]) -> list[CodingAgentEvent]:
         ]
 
     return []
+
+
+def _normalize_usage(obj: dict[str, Any]) -> dict[str, Any]:
+    """Usage của CẢ session, do CLI tự tính — ta chỉ đọc lại, không ước lượng.
+
+    `usage` trong result chỉ là số của lần gọi API CUỐI (input_tokens ở đó
+    thường vài chục vì phần lớn context đã cache) → hiển thị nó sẽ sai lệch.
+    `modelUsage` mới là tổng theo từng model cho cả session.
+    """
+    models = obj.get("modelUsage") or {}
+    if models:
+        return {
+            "input_tokens": sum(int(m.get("inputTokens") or 0) for m in models.values()),
+            "output_tokens": sum(int(m.get("outputTokens") or 0) for m in models.values()),
+            "cache_read_tokens": sum(
+                int(m.get("cacheReadInputTokens") or 0) for m in models.values()
+            ),
+            "cache_creation_tokens": sum(
+                int(m.get("cacheCreationInputTokens") or 0) for m in models.values()
+            ),
+            "models": sorted(models),
+            "turns": obj.get("num_turns"),
+            "cost_usd": obj.get("total_cost_usd"),
+            "duration_ms": obj.get("duration_ms"),
+        }
+    usage = obj.get("usage") or {}
+    return {
+        "input_tokens": usage.get("input_tokens"),
+        "output_tokens": usage.get("output_tokens"),
+        "cache_read_tokens": usage.get("cache_read_input_tokens"),
+        "cache_creation_tokens": usage.get("cache_creation_input_tokens"),
+        "models": [],
+        "turns": obj.get("num_turns"),
+        "cost_usd": obj.get("total_cost_usd"),
+        "duration_ms": obj.get("duration_ms"),
+    }
 
 
 def _normalize_assistant(obj: dict[str, Any]) -> list[CodingAgentEvent]:

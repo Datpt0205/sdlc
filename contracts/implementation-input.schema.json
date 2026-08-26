@@ -51,11 +51,32 @@
       "properties": {
         "max_coding_turns": { "type": "integer", "minimum": 1, "default": 40 },
         "max_repair_loops": { "type": "integer", "minimum": 0, "default": 2 },
-        "max_runtime_minutes": { "type": "integer", "minimum": 1, "default": 30 }
+        "max_runtime_minutes": { "type": "integer", "minimum": 1, "default": 30 },
+        "max_subagents": { "type": "integer", "minimum": 1, "default": 10 },
+        "max_model_budget_usd": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "Trần chi phí model cho một run; null = không giới hạn."
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Skill/subagent/MCP gắn cho coding session. Chỉ nhận TÊN có trong catalog (.claude/ + .mcp.json); bundle dựng ngoài worktree nên không lọt vào diff.",
+      "properties": {
+        "skills": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "agents": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "mcp_servers": { "type": "array", "items": { "type": "string" }, "default": [] }
       }
     },
     "require_commit_approval": { "type": "boolean", "default": true },
-    "allow_github_write": { "type": "boolean", "default": false },
+    "allow_github_write": {
+      "type": "boolean",
+      "default": false,
+      "description": "Sau khi human approve: push branch và tạo pull request. Luôn phải qua approval gate (ADR-008)."
+    },
     "create_isolated_worktree": { "type": "boolean", "default": true },
     "run_tests": { "type": "boolean", "default": true }
   }

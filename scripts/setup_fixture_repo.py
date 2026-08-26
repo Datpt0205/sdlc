@@ -13,6 +13,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):  # console Windows mặc định cp1252
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "fixtures" / "demo-python-app"
 TARGET = ROOT / ".local-data" / "demo-repo"

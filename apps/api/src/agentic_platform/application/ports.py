@@ -11,11 +11,19 @@ from datetime import datetime
 from typing import Protocol
 
 from agentic_platform.application.dto import (
+    CapabilityBundle,
+    CapabilityInfo,
+    CapabilitySelection,
     CodingAgentEvent,
     CodingExecutionRequest,
+    CodingSessionRecord,
+    PullRequestRequest,
     ReviewRequest,
     ReviewResult,
+    RunArtifact,
+    SpecSummary,
     TestResult,
+    UsageTotals,
 )
 from agentic_platform.application.events import RunEvent
 from agentic_platform.domain.approval.approval import ApprovalRequest
@@ -51,6 +59,14 @@ class EventRepository(Protocol):
 
     def latest_of_type(self, run_id: str, event_type: str) -> RunEvent | None: ...
 
+    def list_recent(self, limit: int = 20) -> list[RunEvent]:
+        """Event mới nhất xuyên mọi run — cho trace feed của dashboard."""
+        ...
+
+    def usage_totals(self) -> UsageTotals:
+        """Cộng dồn token/chi phí quan sát được từ event coding.usage."""
+        ...
+
 
 class ApprovalRepository(Protocol):
     def add(self, approval: ApprovalRequest) -> None: ...
@@ -81,6 +97,14 @@ class WorkspacePort(Protocol):
     def read_spec(self, run_id: str) -> str: ...
     def write_artifact(self, run_id: str, relative_path: str, content: str) -> str: ...
 
+    def copy_artifact(self, run_id: str, relative_path: str, source_path: str) -> str:
+        """Copy file nhị phân (screenshot/trace) vào workspace, trả absolute path."""
+        ...
+
+    def write_archive(self, relative_path: str, content: str) -> str:
+        """Ghi file archive (retention) ngoài thư mục run, trả absolute path."""
+        ...
+
 
 class GitPort(Protocol):
     def validate_repository(self, path: str, base_branch: str) -> None: ...
@@ -89,6 +113,63 @@ class GitPort(Protocol):
     def diff_text(self, worktree_path: str) -> str: ...
     def commit_all(self, worktree_path: str, message: str) -> str: ...
     def remove_worktree(self, repo_path: str, worktree_path: str) -> None: ...
+    def remote_url(self, worktree_path: str, remote: str = "origin") -> str | None: ...
+
+    def push_branch(self, worktree_path: str, branch: str, remote: str = "origin") -> None:
+        """Push branch lên remote. Không bao giờ force (hook ADR-008 chặn)."""
+        ...
+
+
+class ArtifactRepository(Protocol):
+    """Index artifact của run (file content sống ở filesystem, DB giữ metadata)."""
+
+    def add(self, artifact: RunArtifact) -> RunArtifact: ...
+    def list_for_run(self, run_id: str) -> list[RunArtifact]: ...
+
+
+class CodingSessionRepository(Protocol):
+    def start(self, session: CodingSessionRecord) -> CodingSessionRecord: ...
+    def finish(self, session: CodingSessionRecord) -> None: ...
+    def list_for_run(self, run_id: str) -> list[CodingSessionRecord]: ...
+
+
+class MaintenanceRepository(Protocol):
+    """Retention (PLAN.md §40 Phase 6).
+
+    Chỉ purge TRỌN một run đã terminal sau khi đã archive — không bao giờ sửa
+    hoặc xoá lẻ event của một run đang sống (`run_events` vẫn append-only)."""
+
+    def list_terminal_runs_before(self, cutoff_iso: str) -> list[str]: ...
+    def purge_run(self, run_id: str) -> int: ...
+
+
+class SpecCatalogPort(Protocol):
+    """Liệt kê approved spec có sẵn — read-only, không sinh spec (ADR-006)."""
+
+    def list_specs(self) -> list[SpecSummary]: ...
+
+
+class CapabilityCatalogPort(Protocol):
+    """Catalog skill/subagent/MCP để human chọn cho run (PLAN.md §8, §12).
+
+    Chỉ cho chọn thứ CÓ trong catalog — tên tự do không được nhận (chặn path
+    traversal); bundle luôn dựng ngoài worktree để không lọt vào diff."""
+
+    def list_all(self) -> list[CapabilityInfo]: ...
+
+    def validate(self, selection: CapabilitySelection) -> None:
+        """Raise InvalidInputError nếu chọn tên không có trong catalog."""
+        ...
+
+    def build_bundle(self, run_id: str, selection: CapabilitySelection) -> CapabilityBundle: ...
+
+
+class CapabilityInstallerPort(Protocol):
+    """Thêm skill/subagent vào catalog từ file người dùng đưa lên."""
+
+    def install(
+        self, kind: str, filename: str, content: bytes, overwrite: bool
+    ) -> CapabilityInfo: ...
 
 
 class CodingAgentPort(Protocol):
@@ -96,7 +177,12 @@ class CodingAgentPort(Protocol):
 
 
 class TestRunnerPort(Protocol):
-    async def run_tests(self, worktree_path: str) -> TestResult: ...
+    async def run_tests(
+        self, worktree_path: str, repository_path: str = "", command: str = ""
+    ) -> TestResult:
+        """Chạy verification gate. `repository_path` để dò toolchain của repo đích
+        (venv/package.json); `command` là lệnh human chỉ định, rỗng = tự dò."""
+        ...
 
 
 class OrchestratorPort(Protocol):
@@ -122,6 +208,14 @@ class GitHubContextPort(Protocol):
 
     async def fetch_context(self, url: str) -> str:
         """Trả markdown tóm tắt issue/PR để đưa vào coding context."""
+        ...
+
+
+class GitHubWritePort(Protocol):
+    """External write lên GitHub — chỉ được gọi SAU approval (ADR-008)."""
+
+    async def create_pull_request(self, request: PullRequestRequest) -> str:
+        """Tạo PR, trả URL. Raise ApplicationError nếu thiếu token/lỗi API."""
         ...
 
 

@@ -109,9 +109,13 @@ class RepositoryLocation:
 
 @dataclass(frozen=True)
 class ExecutionBudget:
+    """Giới hạn cứng của một run (PLAN.md §37) — không để autonomous run vô hạn."""
+
     max_coding_turns: int = 40
     max_repair_loops: int = 2
     max_runtime_minutes: int = 30
+    max_subagents: int = 10
+    max_model_budget_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,8 @@ class RunOptions:
     require_commit_approval: bool = True
     run_tests: bool = True
     allow_github_write: bool = False
+    # Lệnh chạy verification gate; rỗng = adapter tự dò (venv repo / npm test).
+    test_command: str = ""
 
 
 @dataclass(frozen=True)
@@ -132,9 +138,26 @@ class SpecReference:
 
 
 @dataclass(frozen=True)
+class RunCapabilities:
+    """Skill/subagent/MCP mà human chọn cho run này (input, giống spec).
+
+    Chỉ là DANH SÁCH TÊN — nội dung skill sống ở catalog trên filesystem, domain
+    không biết đường dẫn hay format file."""
+
+    skills: tuple[str, ...] = field(default_factory=tuple)
+    agents: tuple[str, ...] = field(default_factory=tuple)
+    mcp_servers: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def is_empty(self) -> bool:
+        return not (self.skills or self.agents or self.mcp_servers)
+
+
+@dataclass(frozen=True)
 class RunContext:
     """Optional external context của một run."""
 
     figma_url: str | None = None
     github_context_url: str | None = None
     additional_context_paths: tuple[str, ...] = field(default_factory=tuple)
+    capabilities: RunCapabilities = field(default_factory=RunCapabilities)

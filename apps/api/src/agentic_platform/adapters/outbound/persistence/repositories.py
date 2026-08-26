@@ -13,6 +13,11 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from agentic_platform.application.dto import (
+    CodingSessionRecord,
+    RunArtifact,
+    UsageTotals,
+)
 from agentic_platform.application.errors import NotFoundError
 from agentic_platform.application.events import RunEvent
 from agentic_platform.domain.approval.approval import (
@@ -24,6 +29,7 @@ from agentic_platform.domain.execution.run import ExecutionRun
 from agentic_platform.domain.execution.values import (
     ExecutionBudget,
     RepositoryLocation,
+    RunCapabilities,
     RunContext,
     RunOptions,
     RunPhase,
@@ -31,7 +37,14 @@ from agentic_platform.domain.execution.values import (
 )
 from agentic_platform.domain.workspace.workspace import AcceptanceItem
 
-from .models import AcceptanceItemRow, ApprovalRow, RunEventRow, RunRow
+from .models import (
+    AcceptanceItemRow,
+    ApprovalRow,
+    ArtifactRow,
+    CodingSessionRow,
+    RunEventRow,
+    RunRow,
+)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -40,6 +53,15 @@ def _iso(dt: datetime | None) -> str | None:
 
 def _parse_dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+def _capabilities_of(raw: str | None) -> RunCapabilities:
+    data = json.loads(raw or "{}")
+    return RunCapabilities(
+        skills=tuple(data.get("skills", [])),
+        agents=tuple(data.get("agents", [])),
+        mcp_servers=tuple(data.get("mcp_servers", [])),
+    )
 
 
 class SqliteRunRepository:
@@ -88,6 +110,13 @@ class SqliteRunRepository:
         row.figma_url = run.context.figma_url
         row.github_context_url = run.context.github_context_url
         row.additional_context_json = json.dumps(list(run.context.additional_context_paths))
+        row.capabilities_json = json.dumps(
+            {
+                "skills": list(run.context.capabilities.skills),
+                "agents": list(run.context.capabilities.agents),
+                "mcp_servers": list(run.context.capabilities.mcp_servers),
+            }
+        )
         row.run_title = run.run_title
         row.model_profile = run.model_profile
         row.phase = run.phase.value
@@ -98,12 +127,17 @@ class SqliteRunRepository:
         row.verification_passed = run.verification_passed
         row.approval_granted = run.approval_granted
         row.commit_sha = run.commit_sha
+        row.pushed = run.pushed
+        row.pull_request_url = run.pull_request_url
+        row.subagents_used = run.subagents_used
+        row.model_cost_usd = run.model_cost_usd
         row.options_json = json.dumps(
             {
                 "create_isolated_worktree": run.options.create_isolated_worktree,
                 "require_commit_approval": run.options.require_commit_approval,
                 "run_tests": run.options.run_tests,
                 "allow_github_write": run.options.allow_github_write,
+                "test_command": run.options.test_command,
             }
         )
         row.budget_json = json.dumps(
@@ -111,6 +145,8 @@ class SqliteRunRepository:
                 "max_coding_turns": run.budget.max_coding_turns,
                 "max_repair_loops": run.budget.max_repair_loops,
                 "max_runtime_minutes": run.budget.max_runtime_minutes,
+                "max_subagents": run.budget.max_subagents,
+                "max_model_budget_usd": run.budget.max_model_budget_usd,
             }
         )
         row.created_at = _iso(run.created_at)
@@ -133,6 +169,7 @@ class SqliteRunRepository:
                 figma_url=row.figma_url,
                 github_context_url=row.github_context_url,
                 additional_context_paths=tuple(json.loads(row.additional_context_json or "[]")),
+                capabilities=_capabilities_of(row.capabilities_json),
             ),
             options=RunOptions(**options) if options else RunOptions(),
             budget=ExecutionBudget(**budget) if budget else ExecutionBudget(),
@@ -147,6 +184,10 @@ class SqliteRunRepository:
             verification_passed=row.verification_passed,
             approval_granted=row.approval_granted,
             commit_sha=row.commit_sha,
+            pushed=row.pushed,
+            pull_request_url=row.pull_request_url,
+            subagents_used=row.subagents_used,
+            model_cost_usd=row.model_cost_usd,
             created_at=_parse_dt(row.created_at),
             started_at=_parse_dt(row.started_at),
             completed_at=_parse_dt(row.completed_at),
@@ -217,6 +258,32 @@ class SqliteEventRepository:
                 .limit(1)
             )
             return self._to_domain(row) if row else None
+
+    def list_recent(self, limit: int = 20) -> list[RunEvent]:
+        with self._sf() as session:
+            rows = session.scalars(
+                select(RunEventRow).order_by(RunEventRow.id.desc()).limit(limit)
+            ).all()
+            return [self._to_domain(r) for r in rows]
+
+    def usage_totals(self) -> UsageTotals:
+        with self._sf() as session:
+            rows = session.scalars(
+                select(RunEventRow.payload_json).where(RunEventRow.type == "coding.usage")
+            ).all()
+        input_tokens = output_tokens = 0
+        cost = 0.0
+        for raw in rows:
+            payload = json.loads(raw or "{}")
+            input_tokens += int(payload.get("input_tokens") or 0)
+            output_tokens += int(payload.get("output_tokens") or 0)
+            cost += float(payload.get("cost_usd") or 0.0)
+        return UsageTotals(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=round(cost, 6),
+            coding_sessions=len(rows),
+        )
 
     @staticmethod
     def _to_domain(row: RunEventRow) -> RunEvent:
@@ -360,3 +427,153 @@ class SqliteAcceptanceRepository:
                 if review_status:
                     row.review_status = review_status
             session.commit()
+
+
+class SqliteArtifactRepository:
+    """Index artifact — cùng (run_id, relative_path) ghi lại thì cập nhật metadata."""
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._sf = session_factory
+
+    def add(self, artifact: RunArtifact) -> RunArtifact:
+        with self._sf() as session:
+            row = session.scalar(
+                select(ArtifactRow).where(
+                    ArtifactRow.run_id == artifact.run_id,
+                    ArtifactRow.relative_path == artifact.relative_path,
+                )
+            )
+            if row is None:
+                row = ArtifactRow(
+                    run_id=artifact.run_id,
+                    relative_path=artifact.relative_path,
+                )
+                session.add(row)
+            row.kind = artifact.kind
+            row.path = artifact.path
+            row.size_bytes = artifact.size_bytes
+            row.created_at = artifact.created_at
+            session.commit()
+            return replace(artifact, id=row.id)
+
+    def list_for_run(self, run_id: str) -> list[RunArtifact]:
+        with self._sf() as session:
+            rows = session.scalars(
+                select(ArtifactRow)
+                .where(ArtifactRow.run_id == run_id)
+                .order_by(ArtifactRow.id.asc())
+            ).all()
+            return [
+                RunArtifact(
+                    run_id=r.run_id,
+                    kind=r.kind,
+                    path=r.path,
+                    relative_path=r.relative_path,
+                    size_bytes=r.size_bytes,
+                    created_at=r.created_at,
+                    id=r.id,
+                )
+                for r in rows
+            ]
+
+
+class SqliteCodingSessionRepository:
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._sf = session_factory
+
+    def start(self, session_record: CodingSessionRecord) -> CodingSessionRecord:
+        with self._sf() as session:
+            row = CodingSessionRow(
+                run_id=session_record.run_id,
+                session_index=session_record.session_index,
+                provider=session_record.provider,
+                is_repair=session_record.is_repair,
+                started_at=session_record.started_at,
+            )
+            session.add(row)
+            session.commit()
+            return replace(session_record, id=row.id)
+
+    def finish(self, session_record: CodingSessionRecord) -> None:
+        if session_record.id is None:
+            return
+        with self._sf() as session:
+            row = session.get(CodingSessionRow, session_record.id)
+            if row is None:
+                return
+            row.completed_at = session_record.completed_at
+            row.success = session_record.success
+            row.turns = session_record.turns
+            row.input_tokens = session_record.input_tokens
+            row.output_tokens = session_record.output_tokens
+            row.cost_usd = session_record.cost_usd
+            row.error = session_record.error
+            session.commit()
+
+    def list_for_run(self, run_id: str) -> list[CodingSessionRecord]:
+        with self._sf() as session:
+            rows = session.scalars(
+                select(CodingSessionRow)
+                .where(CodingSessionRow.run_id == run_id)
+                .order_by(CodingSessionRow.session_index.asc())
+            ).all()
+            return [
+                CodingSessionRecord(
+                    run_id=r.run_id,
+                    session_index=r.session_index,
+                    provider=r.provider,
+                    is_repair=r.is_repair,
+                    started_at=r.started_at,
+                    completed_at=r.completed_at,
+                    success=r.success,
+                    turns=r.turns,
+                    input_tokens=r.input_tokens,
+                    output_tokens=r.output_tokens,
+                    cost_usd=r.cost_usd,
+                    error=r.error,
+                    id=r.id,
+                )
+                for r in rows
+            ]
+
+
+class SqliteMaintenanceRepository:
+    """Retention purge — chỉ tác động lên run ĐÃ terminal, purge trọn gói.
+
+    Không có đường nào ở đây sửa hoặc xoá lẻ event của một run đang sống:
+    `run_events` với run còn sống vẫn append-only."""
+
+    _TERMINAL = ("COMPLETED", "FAILED", "CANCELLED")
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._sf = session_factory
+
+    def list_terminal_runs_before(self, cutoff_iso: str) -> list[str]:
+        with self._sf() as session:
+            rows = session.scalars(
+                select(RunRow.id)
+                .where(
+                    RunRow.status.in_(self._TERMINAL),
+                    RunRow.completed_at.is_not(None),
+                    RunRow.completed_at < cutoff_iso,
+                )
+                .order_by(RunRow.completed_at.asc())
+            ).all()
+            return list(rows)
+
+    def purge_run(self, run_id: str) -> int:
+        with self._sf() as session:
+            row = session.get(RunRow, run_id)
+            if row is None:
+                raise NotFoundError(f"Run không tồn tại: {run_id}")
+            if row.status not in self._TERMINAL:
+                raise NotFoundError(f"Run {run_id} chưa terminal — không purge")
+            events = session.scalars(select(RunEventRow).where(RunEventRow.run_id == run_id)).all()
+            for event_row in events:
+                session.delete(event_row)
+            for model in (ApprovalRow, AcceptanceItemRow, ArtifactRow, CodingSessionRow):
+                for child in session.scalars(select(model).where(model.run_id == run_id)).all():
+                    session.delete(child)
+            session.delete(row)
+            session.commit()
+            return len(events)

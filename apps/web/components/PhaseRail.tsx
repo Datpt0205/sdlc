@@ -1,3 +1,5 @@
+import { phaseLabel } from "@/lib/labels";
+
 // Rail các phase của run state machine — derive từ state thật, không timer giả.
 
 const PIPELINE: string[] = [
@@ -13,18 +15,6 @@ const PIPELINE: string[] = [
   "COMPLETED",
 ];
 
-const LABELS: Record<string, string> = {
-  PREFLIGHT: "Preflight",
-  INPUT_VALIDATING: "Validate spec",
-  CONTEXT_GATHERING: "Context",
-  PLANNING: "Plan",
-  CODING: "Coding",
-  VERIFYING: "Tests",
-  REVIEWING: "Review",
-  AWAITING_APPROVAL: "Chờ duyệt",
-  COMMITTING: "Commit",
-  COMPLETED: "Hoàn tất",
-};
 
 export function PhaseRail({ phase }: { phase: string }) {
   // REPAIRING hiển thị như đang quay lại CODING
@@ -37,7 +27,7 @@ export function PhaseRail({ phase }: { phase: string }) {
           idx >= 0 && i < idx ? "done" : p === effective ? "cur" : "";
         return (
           <span key={p} className={`ph ${cls}`}>
-            {LABELS[p]}
+            {phaseLabel(p)}
             {p === "CODING" && phase === "REPAIRING" ? " (repair)" : ""}
           </span>
         );

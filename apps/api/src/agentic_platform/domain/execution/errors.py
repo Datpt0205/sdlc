@@ -35,3 +35,38 @@ class RepairBudgetExceededError(ExecutionDomainError):
         super().__init__(f"Repair budget exceeded: used {used}/{budget}")
         self.used = used
         self.budget = budget
+
+
+class PushRequiresCommitError(ExecutionDomainError):
+    def __init__(self) -> None:
+        super().__init__("Cannot push: run has no commit yet")
+
+
+class PullRequestRequiresPushError(ExecutionDomainError):
+    def __init__(self) -> None:
+        super().__init__("Cannot create pull request: branch has not been pushed")
+
+
+class ExternalWriteNotAllowedError(ExecutionDomainError):
+    def __init__(self) -> None:
+        super().__init__("Cannot write to remote: allow_github_write is off")
+
+
+class SubagentBudgetExceededError(ExecutionDomainError):
+    def __init__(self, used: int, budget: int) -> None:
+        super().__init__(f"Subagent budget exceeded: used {used}/{budget}")
+        self.used = used
+        self.budget = budget
+
+
+class ModelBudgetExceededError(ExecutionDomainError):
+    def __init__(self, spent_usd: float, budget_usd: float) -> None:
+        super().__init__(f"Model budget exceeded: spent {spent_usd:.4f}/{budget_usd:.4f} USD")
+        self.spent_usd = spent_usd
+        self.budget_usd = budget_usd
+
+
+class RuntimeBudgetExceededError(ExecutionDomainError):
+    def __init__(self, minutes: int) -> None:
+        super().__init__(f"Runtime budget exceeded: {minutes} minutes")
+        self.minutes = minutes

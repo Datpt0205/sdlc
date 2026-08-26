@@ -17,6 +17,21 @@ _CONFIG_NAMES = (
     "playwright.config.js",
     "playwright.config.mjs",
 )
+# Playwright ghi screenshot/video/trace vào test-results/ (mặc định)
+_EVIDENCE_DIR = "test-results"
+_EVIDENCE_SUFFIXES = (".png", ".webm", ".zip")
+_MAX_EVIDENCE = 20
+
+
+def collect_browser_evidence(worktree_path: str) -> tuple[str, ...]:
+    """Screenshot/video/trace Playwright vừa sinh ra → đường dẫn tuyệt đối."""
+    results_dir = Path(worktree_path) / _EVIDENCE_DIR
+    if not results_dir.is_dir():
+        return ()
+    found = sorted(
+        f for f in results_dir.rglob("*") if f.is_file() and f.suffix.lower() in _EVIDENCE_SUFFIXES
+    )
+    return tuple(str(f.resolve()) for f in found[:_MAX_EVIDENCE])
 
 
 def has_playwright_setup(worktree_path: str) -> bool:
@@ -56,6 +71,7 @@ class PlaywrightBrowserVerifier:
                 passed=False,
                 exit_code=-1,
                 summary=f"playwright timeout sau {self._timeout}s",
+                artifact_paths=collect_browser_evidence(worktree_path),
             )
         output = stdout.decode("utf-8", errors="replace")
         lines = [ln for ln in output.strip().splitlines() if ln.strip()]
@@ -64,4 +80,5 @@ class PlaywrightBrowserVerifier:
             exit_code=proc.returncode or 0,
             summary=f"browser: {lines[-1] if lines else 'no output'}",
             output_tail=output[-4000:],
+            artifact_paths=collect_browser_evidence(worktree_path),
         )

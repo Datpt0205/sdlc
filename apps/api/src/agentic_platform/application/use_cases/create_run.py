@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from agentic_platform.application.dto import CreateRunInput
+from agentic_platform.application.dto import CapabilitySelection, CreateRunInput
 from agentic_platform.application.errors import InvalidInputError
 from agentic_platform.application.events import (
     ActorType,
@@ -13,6 +13,7 @@ from agentic_platform.application.events import (
     RunEvent,
 )
 from agentic_platform.application.ports import (
+    CapabilityCatalogPort,
     ClockPort,
     EventPublisherPort,
     GitPort,
@@ -23,6 +24,7 @@ from agentic_platform.domain.execution.run import ExecutionRun
 from agentic_platform.domain.execution.values import (
     ExecutionBudget,
     RepositoryLocation,
+    RunCapabilities,
     RunContext,
     RunOptions,
     new_run_id,
@@ -37,12 +39,14 @@ class CreateRunUseCase:
         workspace: WorkspacePort,
         events: EventPublisherPort,
         clock: ClockPort,
+        capabilities: CapabilityCatalogPort | None = None,
     ) -> None:
         self._runs = runs
         self._git = git
         self._workspace = workspace
         self._events = events
         self._clock = clock
+        self._capabilities = capabilities
 
     async def execute(self, data: CreateRunInput) -> ExecutionRun:
         if not os.path.isdir(data.repository_path):
@@ -50,6 +54,13 @@ class CreateRunUseCase:
         if not os.path.isfile(data.spec_path):
             raise InvalidInputError(f"spec_path không tồn tại: {data.spec_path}")
         self._git.validate_repository(data.repository_path, data.base_branch)
+
+        selection = CapabilitySelection(
+            skills=data.skills, agents=data.agents, mcp_servers=data.mcp_servers
+        )
+        # Chỉ nhận capability CÓ trong catalog — chặn tên tự do / path traversal.
+        if self._capabilities is not None and not selection.is_empty:
+            self._capabilities.validate(selection)
 
         run_id = new_run_id()
         spec_ref = self._workspace.ingest_spec(run_id, data.spec_path)
@@ -65,12 +76,18 @@ class CreateRunUseCase:
                 figma_url=data.figma_url,
                 github_context_url=data.github_context_url,
                 additional_context_paths=data.additional_context_paths,
+                capabilities=RunCapabilities(
+                    skills=selection.skills,
+                    agents=selection.agents,
+                    mcp_servers=selection.mcp_servers,
+                ),
             ),
             options=RunOptions(
                 create_isolated_worktree=data.create_isolated_worktree,
                 require_commit_approval=data.require_commit_approval,
                 run_tests=data.run_tests,
                 allow_github_write=data.allow_github_write,
+                test_command=data.test_command,
             ),
             budget=ExecutionBudget(
                 max_coding_turns=data.max_coding_turns,

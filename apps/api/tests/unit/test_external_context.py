@@ -193,3 +193,60 @@ async def test_telemetry_publisher_forwards_and_never_breaks_pipeline() -> None:
     assert result is ev
     assert inner.published == [ev]
     assert bus.subscribe("r1") == "subscribed"
+
+
+# ── P14: thu thập screenshot/trace thành artifact ────────────────────
+
+
+def test_collect_browser_evidence_picks_png_and_trace(tmp_path: Path) -> None:
+    from agentic_platform.adapters.outbound.tests_runner.browser_verifier import (
+        collect_browser_evidence,
+    )
+
+    results = tmp_path / "test-results" / "login-should-work"
+    results.mkdir(parents=True)
+    (results / "test-failed-1.png").write_bytes(b"png")
+    (results / "trace.zip").write_bytes(b"zip")
+    (results / "stdout.txt").write_text("noise", encoding="utf-8")
+
+    found = collect_browser_evidence(str(tmp_path))
+    names = {Path(f).name for f in found}
+    assert names == {"test-failed-1.png", "trace.zip"}
+
+
+def test_collect_browser_evidence_empty_when_no_results(tmp_path: Path) -> None:
+    from agentic_platform.adapters.outbound.tests_runner.browser_verifier import (
+        collect_browser_evidence,
+    )
+
+    assert collect_browser_evidence(str(tmp_path)) == ()
+
+
+def test_workspace_copy_artifact_and_archive(tmp_path: Path) -> None:
+    from agentic_platform.adapters.outbound.filesystem.workspace import LocalRunWorkspace
+
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Feature", encoding="utf-8")
+    source = tmp_path / "shot.png"
+    source.write_bytes(b"png-bytes")
+
+    ws = LocalRunWorkspace(str(tmp_path / "data"))
+    ws.ingest_spec("run-1", str(spec))
+    copied = ws.copy_artifact("run-1", "artifacts/browser/shot.png", str(source))
+    assert Path(copied).read_bytes() == b"png-bytes"
+
+    archived = ws.write_archive("run-1.jsonl", '{"a":1}')
+    assert Path(archived).read_text(encoding="utf-8") == '{"a":1}'
+    assert "archive" in archived
+
+
+def test_workspace_rejects_path_escaping_run_dir(tmp_path: Path) -> None:
+    from agentic_platform.adapters.outbound.filesystem.workspace import LocalRunWorkspace
+    from agentic_platform.application.errors import InvalidInputError
+
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Feature", encoding="utf-8")
+    ws = LocalRunWorkspace(str(tmp_path / "data"))
+    ws.ingest_spec("run-1", str(spec))
+    with pytest.raises(InvalidInputError):
+        ws.write_artifact("run-1", "../../escaped.txt", "nope")

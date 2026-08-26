@@ -73,3 +73,45 @@ def test_error_result_marks_failure() -> None:
 
 def test_unknown_lines_ignored() -> None:
     assert normalize_stream_line({"type": "weird_future_thing"}) == []
+
+
+def test_usage_uses_session_totals_not_last_call() -> None:
+    """CLI báo `usage` của lần gọi CUỐI (input vài chục vì đã cache) —
+    telemetry phải lấy `modelUsage` là tổng cả session, nếu không con số hiển thị
+    cho người dùng sẽ sai lệch hoàn toàn."""
+    events = normalize_stream_line(
+        {
+            "type": "result",
+            "is_error": False,
+            "num_turns": 10,
+            "total_cost_usd": 0.5514,
+            "usage": {"input_tokens": 10, "output_tokens": 42},
+            "modelUsage": {
+                "claude-opus-5": {
+                    "inputTokens": 907,
+                    "outputTokens": 1674,
+                    "cacheReadInputTokens": 120_000,
+                    "cacheCreationInputTokens": 36_248,
+                }
+            },
+        }
+    )
+    usage = events[0].payload
+    assert usage["input_tokens"] == 907, "không được lấy 10 của lần gọi cuối"
+    assert usage["output_tokens"] == 1674
+    assert usage["cache_read_tokens"] == 120_000
+    assert usage["cache_creation_tokens"] == 36_248
+    assert usage["models"] == ["claude-opus-5"]
+    assert usage["cost_usd"] == 0.5514, "chi phí do CLI tự tính, ta chỉ đọc lại"
+
+
+def test_usage_falls_back_when_model_usage_missing() -> None:
+    events = normalize_stream_line(
+        {
+            "type": "result",
+            "is_error": False,
+            "usage": {"input_tokens": 5, "output_tokens": 7, "cache_read_input_tokens": 9},
+        }
+    )
+    usage = events[0].payload
+    assert (usage["input_tokens"], usage["output_tokens"], usage["cache_read_tokens"]) == (5, 7, 9)

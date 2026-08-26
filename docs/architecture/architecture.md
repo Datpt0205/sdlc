@@ -20,12 +20,14 @@ UPSTREAM (out of scope): BA / Jira / BMAD / Spec Kit → approved spec
 │   OrchestratorPort ← SimplePlannerOrchestrator (Phase 1)      │
 │                    ← DeepAgentsAdapter        (Phase 2)       │
 │   CodingAgentPort  ← MockCodingAgentAdapter | ClaudeCodeCli   │
-│   GitPort          ← LocalGitAdapter (worktree per run)       │
+│   GitPort          ← LocalGitAdapter (worktree/commit/push)   │
+│   GitHubWritePort  ← GitHubPrWriteAdapter (PR sau approval)   │
 │   TestRunnerPort   ← SubprocessTestRunner                     │
 │   EventPublisherPort ← SqliteBackedInProcessEventBus          │
 └──────────────────────────────┬────────────────────────────────┘
                                ▼
-        SQLite (runs, run_events append-only, approvals, …)
+        SQLite (runs, run_events append-only, approvals,
+                artifacts, coding_sessions, acceptance_items)
         .local-data/runs/<run-id>/ (spec copy, plan, findings…)
         .local-worktrees/<repo>/<run-id>/ (isolated source)
 ```

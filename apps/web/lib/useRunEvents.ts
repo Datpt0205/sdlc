@@ -20,7 +20,9 @@ const KNOWN_TYPES = [
   "coding.tool_completed", "coding.subagent_started", "coding.subagent_completed",
   "coding.retry", "coding.usage", "coding.session_completed",
   "git.worktree_created", "git.diff_updated", "git.commit_requested",
-  "git.commit_completed",
+  "git.commit_completed", "git.push_requested", "git.push_completed",
+  "github.pr_requested", "github.pr_created",
+  "capabilities.attached", "budget.exceeded",
   "test.started", "test.completed", "test.failed",
   "review.started", "review.completed",
   "approval.requested", "approval.approved", "approval.rejected",
@@ -32,7 +34,8 @@ const SNAPSHOT_TRIGGERS = new Set([
   "run.phase_changed", "run.blocked", "run.failed", "run.completed",
   "run.cancelled", "plan.created", "plan.updated", "approval.requested",
   "approval.approved", "approval.rejected", "test.completed", "test.failed",
-  "git.commit_completed", "git.diff_updated",
+  "git.commit_completed", "git.diff_updated", "git.push_completed",
+  "github.pr_created", "budget.exceeded",
 ]);
 
 export function useRunEvents(
